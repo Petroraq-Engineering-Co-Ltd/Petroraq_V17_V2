@@ -323,6 +323,7 @@ class HrShortageRequest(models.Model):
                 user._is_admin()
                 or user.has_group(HR_SUPERVISOR_GROUP)
                 or user.has_group(HR_MANAGER_GROUP)
+                or user.has_group(MD_GROUP)
                 or user.has_group("hr_attendance.group_hr_attendance_officer")
             )
         )
@@ -531,9 +532,14 @@ class HrShortageRequest(models.Model):
 
     # region [Compute Methods]
 
+    # "state" is a dependency only so the onchange of a new (unsaved) record
+    # computes this field; without a field dependency it stays False there.
+    @api.depends("state")
     @api.depends_context("uid")
     def _compute_can_select_employee(self):
-        self.can_select_employee = self._user_can_select_any_employee()
+        can_select = self._user_can_select_any_employee()
+        for rec in self:
+            rec.can_select_employee = can_select
 
     @api.depends("state", "employee_id", "employee_id.user_id", "employee_id.parent_id.user_id",
                  "employee_manager_id", "employee_manager_id.user_id", "create_uid")
