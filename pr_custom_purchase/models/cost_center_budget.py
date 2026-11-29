@@ -218,15 +218,19 @@ class AccountAnalyticAccount(models.Model):
         return expensed_by_analytic
 
     def _get_po_budget_spent_map(self, date_from=False, date_to=False, budget=False):
-        """Return committed/spent budget by analytic account.
+        """Return spent budget by analytic account.
 
-        Approved PR lines reserve budget immediately. Purchase Orders and
-        submitted CPV/BPV lines replace that reservation as the downstream
-        commitment/spend document. When a date range is supplied, only
-        documents inside that budget period consume that budget. When a
-        budget is supplied, only documents originating from a PR that selected
-        that exact budget are included. This keeps overlapping budgets with the
-        same department, cost center, and dates independent.
+        Spent is approved Purchase Orders (Purchase Order / Done) and
+        submitted, finance-approved or posted CPV/BPV lines. Approved PRs and
+        POs pending approval do not consume budget; a PO is checked against the
+        remaining budget again when it is approved
+        (purchase.order._check_po_budget_on_approval).
+
+        When a date range is supplied, only documents inside that budget
+        period consume that budget. When a budget is supplied, only documents
+        originating from a PR that selected that exact budget are included.
+        This keeps overlapping budgets with the same department, cost center,
+        and dates independent.
         """
         analytic_ids = set(self.ids)
         spent_by_analytic = {analytic_id: 0.0 for analytic_id in analytic_ids}
@@ -258,7 +262,7 @@ class AccountAnalyticAccount(models.Model):
 
         PurchaseOrderLine = self.env["purchase.order.line"].sudo()
         po_domain = [
-            ("order_id.state", "in", ["pending", "purchase", "done"]),
+            ("order_id.state", "in", ["purchase", "done"]),
         ]
         if budget:
             po_domain.append(("order_id.requisition_id.expense_bucket_id", "=", budget.id))
@@ -341,24 +345,6 @@ class AccountAnalyticAccount(models.Model):
                         )
                     continue
                 add_distributed_amount(line.analytic_distribution or {}, line.amount or 0.0)
-
-        PurchaseRequisition = self.env["purchase.requisition"].sudo()
-        requisition_domain = [
-            ("approval", "=", "approved"),
-            ("expense_bucket_id", "!=", False),
-            ("line_ids.cost_center_id", "in", list(analytic_ids)),
-        ]
-        if budget:
-            requisition_domain.append(("expense_bucket_id", "=", budget.id))
-        requisitions = PurchaseRequisition.search(requisition_domain)
-        for requisition in requisitions:
-            requisition_date = requisition.date_request or requisition.create_date
-            if not self._date_in_period(requisition_date, date_from, date_to):
-                continue
-            for item in requisition._current_budget_reservation_by_cost_center().values():
-                analytic_id = item["cc"].id
-                if analytic_id in spent_by_analytic:
-                    spent_by_analytic[analytic_id] += item["amount"]
 
         return spent_by_analytic
 

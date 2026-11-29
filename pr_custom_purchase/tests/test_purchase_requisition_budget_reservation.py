@@ -115,58 +115,15 @@ class TestPurchaseRequisitionBudgetReservation(TransactionCase):
             requisition._compute_show_request_budget_increase_button()
             self.assertTrue(requisition.show_request_budget_increase_button)
 
-    def test_downstream_po_value_clears_stale_pr_reservation(self):
-        requisition = self._create_requisition([(0, 0, {
+    def test_approved_pr_without_po_is_not_spent(self):
+        self._create_requisition([(0, 0, {
             "description": self.product.id,
             "cost_center_id": self.cost_center.id,
             "quantity": 10.0,
             "unit_price": 10.0,
         })])
-        requisition_line = requisition.line_ids
-
-        self._create_po(
-            requisition,
-            self._po_line_vals(
-                quantity=5.0,
-                unit_price=25.0,
-                cost_center=self.cost_center,
-                requisition_line=requisition_line,
-            ),
-        )
-
-        self.assertEqual(requisition._current_budget_reservation_by_cost_center(), {})
-
-    def test_approved_pr_without_po_keeps_budget_reservation(self):
-        requisition = self._create_requisition([(0, 0, {
-            "description": self.product.id,
-            "cost_center_id": self.cost_center.id,
-            "quantity": 10.0,
-            "unit_price": 10.0,
-        })])
-
-        reservation = requisition._current_budget_reservation_by_cost_center()
-        self.assertEqual(reservation[self.cost_center.id]["amount"], 100.0)
-
-    def test_partial_po_replaces_pr_reservation(self):
-        requisition = self._create_requisition([(0, 0, {
-            "description": self.product.id,
-            "cost_center_id": self.cost_center.id,
-            "quantity": 10.0,
-            "unit_price": 10.0,
-        })])
-        requisition_line = requisition.line_ids
-
-        self._create_po(
-            requisition,
-            self._po_line_vals(
-                quantity=5.0,
-                unit_price=5.0,
-                cost_center=self.cost_center,
-                requisition_line=requisition_line,
-            ),
-        )
-
-        self.assertEqual(requisition._current_budget_reservation_by_cost_center(), {})
+        spent = self.cost_center._get_po_budget_spent_map()
+        self.assertEqual(spent[self.cost_center.id], 0.0)
 
     def test_po_without_analytic_counts_by_linked_pr_cost_center(self):
         requisition = self._create_requisition([(0, 0, {
@@ -177,7 +134,7 @@ class TestPurchaseRequisitionBudgetReservation(TransactionCase):
         })])
         requisition_line = requisition.line_ids
 
-        self._create_po(
+        po = self._create_po(
             requisition,
             self._po_line_vals(
                 quantity=5.0,
@@ -187,9 +144,60 @@ class TestPurchaseRequisitionBudgetReservation(TransactionCase):
                 analytic=False,
             ),
         )
+        po.state = "purchase"
 
         spent = self.cost_center._get_po_budget_spent_map()
         self.assertEqual(spent[self.cost_center.id], 50.0)
+        amounts = po._get_po_amount_by_budget_cost_center()
+        self.assertEqual(amounts[self.cost_center.id]["amount"], 50.0)
+
+    def _pr_with_po(self, po_state):
+        requisition = self._create_requisition([(0, 0, {
+            "description": self.product.id,
+            "cost_center_id": self.cost_center.id,
+            "quantity": 10.0,
+            "unit_price": 10.0,
+        })])
+        po = self._create_po(
+            requisition,
+            self._po_line_vals(
+                quantity=4.0,
+                unit_price=10.0,
+                cost_center=self.cost_center,
+                requisition_line=requisition.line_ids,
+            ),
+        )
+        po.state = po_state
+        return requisition, po
+
+    def test_only_approved_po_is_spent(self):
+        expected = {"pending": 0.0, "rejected": 0.0, "purchase": 40.0}
+        for state, amount in expected.items():
+            with self.subTest(state=state):
+                _requisition, po = self._pr_with_po(state)
+                spent = self.cost_center._get_po_budget_spent_map()
+                self.assertEqual(spent[self.cost_center.id], amount)
+                # keep the next sub-test independent of this PO
+                po.state = "cancel"
+
+    def test_po_approval_blocked_above_remaining_budget(self):
+        requisition, po = self._pr_with_po("pending")
+        requisition.expense_bucket_id = self.env["crossovered.budget"].create({
+            "name": "Budget Reservation Budget",
+            "date_from": "2026-01-01",
+            "date_to": "2026-12-31",
+        })
+        requisition_cls = type(requisition)
+        for remaining, blocked in ((39.0, True), (40.0, False)):
+            with self.subTest(remaining=remaining), \
+                 patch.object(requisition_cls, "_check_selected_budget_active"), \
+                 patch.object(requisition_cls, "_get_selected_budget_remaining_by_cost_center",
+                              return_value={self.cost_center.id: remaining}):
+                if blocked:
+                    with self.assertRaisesRegex(ValidationError, "Insufficient budget"):
+                        po._check_po_budget_on_approval()
+                else:
+                    po._check_po_budget_on_approval()
 
     def test_comma_analytic_distribution_matches_same_product_pr_line(self):
         requisition = self._create_requisition([
