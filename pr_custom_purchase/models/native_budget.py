@@ -64,7 +64,7 @@ class CrossoveredBudget(models.Model):
         string="Spent Amount",
         currency_field="currency_id",
         compute="_compute_po_budget_metrics",
-        help="Amount consumed by PRs, purchase orders, and submitted/approved payment vouchers linked to this exact budget.",
+        help="Approved purchase orders and submitted/approved payment vouchers linked to this exact budget.",
     )
     budget_remaining_amount = fields.Monetary(
         string="Remaining Amount",
@@ -534,7 +534,7 @@ class CrossoveredBudgetLines(models.Model):
         string="Spent Amount",
         currency_field="currency_id",
         compute="_compute_po_budget_line_metrics",
-        help="Amount consumed by PRs, purchase orders, and submitted/approved payment vouchers linked to this exact budget.",
+        help="Approved purchase orders and submitted/approved payment vouchers linked to this exact budget.",
     )
     budget_remaining_amount = fields.Monetary(
         string="Remaining Amount",

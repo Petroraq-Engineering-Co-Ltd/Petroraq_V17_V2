@@ -922,36 +922,12 @@ class PurchaseRequisition(models.Model):
             amount_by_cost_center[line_cc.id]["amount"] += quantity * (line.unit_price or 0.0)
         return amount_by_cost_center
 
-    def _current_budget_reservation_by_cost_center(self):
-        """Return the approved PR amount still reserved before downstream spend takes over."""
-        self.ensure_one()
-        if self.approval != "approved":
-            return {}
-
-        voucher = self.cash_payment_id or self.bank_payment_id
-        if self.pr_type == "cash" and voucher and voucher.sudo().state in ("submit", "finance_approve", "posted"):
-            return {}
-
-        if self.pr_type == "cash":
-            return self._amount_by_cost_center()
-
-        downstream_po_count = self.env["purchase.order.line"].sudo().search_count([
-            ("order_id.requisition_id", "=", self.id),
-            ("order_id.state", "in", ["pending", "purchase", "done"]),
-        ])
-        if downstream_po_count:
-            return {}
-
-        return self._amount_by_cost_center()
-
     def _get_selected_budget_remaining_by_cost_center(self):
+        """Remaining budget (planned minus approved POs and vouchers) of the
+        selected budget, by cost center. Approved PRs do not reserve budget."""
         self.ensure_one()
         if self.expense_bucket_id:
-            remaining_by_cost_center = dict(self.expense_bucket_id.sudo()._get_remaining_by_cost_center())
-            for item in self._current_budget_reservation_by_cost_center().values():
-                cc = item["cc"]
-                remaining_by_cost_center[cc.id] = remaining_by_cost_center.get(cc.id, cc.budget_left) + item["amount"]
-            return remaining_by_cost_center
+            return dict(self.expense_bucket_id.sudo()._get_remaining_by_cost_center())
         return {}
 
     def _get_selected_budget_requisition(self):
