@@ -3,7 +3,7 @@ from itertools import count
 
 from odoo import Command
 from odoo.exceptions import AccessError, UserError, ValidationError
-from odoo.tests import tagged
+from odoo.tests import Form, tagged
 from odoo.tests.common import TransactionCase
 
 
@@ -532,8 +532,8 @@ class TestShortageRequestApproval(TransactionCase):
         # (flag, recorded check in and check out, attendance after approval), in UTC
         cases = (
             ("early leave", True, (5, 0), (12, 0), (5, 0), (14, 0)),
-            ("late arrival", True, (7, 0), (14, 0), (5, 0), (14, 0)),
-            ("missing check-out closed at midnight", True, (5, 10), (5, 10), (5, 0), (14, 0)),
+            ("late arrival", True, (7, 0), (14, 0), (6, 0), (14, 0)),
+            ("missing check-out closed at midnight", True, (5, 10), (5, 10), (5, 10), (14, 0)),
             ("without the flag", False, (5, 0), (12, 0), (5, 0), (12, 0)),
         )
         for index, (label, flag, punch_in, punch_out, final_in, final_out) in enumerate(cases):
@@ -567,6 +567,48 @@ class TestShortageRequestApproval(TransactionCase):
         for user in (self.basic_user, self.hr_supervisor):
             with self.assertRaises(ValidationError):
                 request.with_user(user).apply_scheduled_shift = False
+
+    def test_backend_action_form_applies_scheduled_shift_on_approval(self):
+        calendar = self.env["resource.calendar"].create({
+            "name": "Backend Form 08:00 - 17:00",
+            "tz": "Asia/Riyadh",
+            "company_id": self.company.id,
+            "attendance_ids": [Command.clear()] + [Command.create({
+                "name": str(day), "dayofweek": str(day), "day_period": "morning",
+                "hour_from": 8, "hour_to": 17,
+            }) for day in range(7)],
+        })
+        self.employee.write({
+            "resource_calendar_id": calendar.id, "tz": "Asia/Riyadh", "compute_attendance": True,
+        })
+        day = date(2026, 5, 20)
+        punch = self._biometric_punch(
+            datetime(2026, 5, 20, 7, 0),
+            datetime(2026, 5, 20, 12, 0),
+        )
+        action = self.env.ref("pr_hr_attendance.action_hr_shortage_request_action")
+        ctx = {**self.env.context, "default_apply_scheduled_shift": True}
+        self.assertIn("default_apply_scheduled_shift", action.context)
+        with Form(self.Request.with_user(self.hr_manager).with_context(ctx)) as form:
+            form.employee_id = self.employee
+            form.date = day
+            form.employee_reason = "Backend HR shortage entry"
+            self.assertTrue(form.apply_scheduled_shift)
+            request = form.save()
+
+        self.assertEqual(request.check_in, datetime(2026, 5, 20, 7, 0))
+        self.assertEqual(request.check_out, datetime(2026, 5, 20, 12, 0))
+        request.with_user(self.hr_manager).action_submit()
+        request.with_user(self.dept_manager).action_manager_approve()
+        request.with_user(self.hr_supervisor).action_hr_supervisor_approve()
+        request.with_user(self.hr_manager).action_hr_manager_approve()
+        request.with_user(self.md_user).action_md_approve()
+
+        punch.invalidate_recordset(["check_in", "check_out", "attendance_entry_source", "attendance_day_status"])
+        self.assertEqual(punch.check_in, datetime(2026, 5, 20, 6, 0))
+        self.assertEqual(punch.check_out, datetime(2026, 5, 20, 14, 0))
+        self.assertEqual(punch.attendance_entry_source, "approved_shortage")
+        self.assertEqual(punch.attendance_day_status, "normal")
 
     def test_payroll_warning(self):
         request = self._submitted()

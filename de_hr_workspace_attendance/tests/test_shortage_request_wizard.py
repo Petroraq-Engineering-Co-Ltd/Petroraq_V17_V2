@@ -223,3 +223,22 @@ class TestShortageRequestWizard(HttpCase):
                 self._short_punch(), attachment_ids=[Command.set(foreign.ids)],
             ).action_submit()
         self.assertFalse(foreign.res_id)
+
+    def test_workspace_shortage_keeps_actual_checkin_or_caps_at_nine(self):
+        cases = (
+            ("08:20 Riyadh stays 08:20", datetime(2026, 6, 6, 5, 20), datetime(2026, 6, 6, 12, 0), datetime(2026, 6, 6, 5, 20)),
+            ("09:21 Riyadh caps at 09:00", datetime(2026, 6, 7, 6, 21), datetime(2026, 6, 7, 13, 0), datetime(2026, 6, 7, 6, 0)),
+        )
+        for label, actual_in, actual_out, expected_in in cases:
+            with self.subTest(label):
+                attendance = self._punch(actual_in, actual_out)
+                wizard = self._wizard(attendance)
+                self.assertEqual(wizard.scheduled_check_in, expected_in)
+                self.assertEqual(wizard.scheduled_check_out, datetime(actual_in.year, actual_in.month, actual_in.day, 14, 0))
+                wizard.action_submit()
+                request = self._requests().filtered(lambda r: r.date == actual_in.date())
+                request.sudo()._finalize_approval(actor=self.manager_user, approval_date=actual_out)
+                attendance.invalidate_recordset(["check_in", "check_out", "attendance_day_status"])
+                self.assertEqual(attendance.check_in, expected_in)
+                self.assertEqual(attendance.check_out, datetime(actual_in.year, actual_in.month, actual_in.day, 14, 0))
+                self.assertEqual(attendance.attendance_day_status, "normal")

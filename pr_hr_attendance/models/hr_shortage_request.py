@@ -128,7 +128,7 @@ class HrShortageRequest(models.Model):
     can_reset_to_draft = fields.Boolean(compute='_compute_can_reset_to_draft')
     shortage_time = fields.Text(string="Shortage Time", readonly=True)
     apply_scheduled_shift = fields.Boolean(
-        string="Apply Full Scheduled Shift", readonly=True, copy=False,
+        string="Apply Full Scheduled Shift", copy=False,
         help="Final approval sets the attendance of the day to the employee's scheduled "
              "shift instead of the Actual Check In and Check Out.",
     )
@@ -601,16 +601,36 @@ class HrShortageRequest(models.Model):
                 and rec._user_can_reset_to_draft(user)
             )
 
-    @api.depends("apply_scheduled_shift", "request_type", "employee_id", "date")
-    def _compute_scheduled_shift(self):
+    def _get_shortage_shift_datetimes(self):
+        """Return (check_in, check_out) for an `apply_scheduled_shift` request.
+
+        Starts from the employee's actual check-in when present, capped at the
+        09:00:00 local cutoff so late arrivals still become present on approval,
+        while check-out always uses the working schedule end time.
+        """
+        self.ensure_one()
         Attendance = self.env["hr.attendance"].sudo()
+        employee = self.sudo().employee_id._origin
+        scheduled_check_in, scheduled_check_out = Attendance._get_auto_attendance_datetimes(
+            employee, self.date
+        )
+        if not self.check_in:
+            return scheduled_check_in, scheduled_check_out
+        timezone = pytz.timezone(Attendance._get_auto_attendance_timezone(employee))
+        actual_check_in = fields.Datetime.to_datetime(self.check_in)
+        local_check_in = pytz.UTC.localize(actual_check_in).astimezone(timezone)
+        cutoff_utc = timezone.localize(
+            datetime.combine(local_check_in.date(), Attendance._LATE_ABSENT_CUTOFF_TIME)
+        ).astimezone(pytz.UTC).replace(tzinfo=None)
+        return min(actual_check_in, cutoff_utc), scheduled_check_out
+
+    @api.depends("apply_scheduled_shift", "request_type", "employee_id", "date", "check_in")
+    def _compute_scheduled_shift(self):
         for rec in self:
             check_in = check_out = False
             if rec._applies_scheduled_shift() and rec.employee_id and rec.date:
                 # sudo: approvers may not read the employee's contract and calendar
-                check_in, check_out = Attendance._get_auto_attendance_datetimes(
-                    rec.sudo().employee_id._origin, rec.date
-                )
+                check_in, check_out = rec._get_shortage_shift_datetimes()
             rec.scheduled_check_in = check_in
             rec.scheduled_check_out = check_out
 
@@ -641,6 +661,12 @@ class HrShortageRequest(models.Model):
         self.ensure_one()
         if self.employee_id.company_id:
             self.company_id = self.employee_id.company_id.id
+
+    @api.onchange("request_type")
+    def _onchange_request_type(self):
+        for rec in self:
+            if rec.request_type == "no_punch":
+                rec.apply_scheduled_shift = False
 
     @api.onchange("employee_id", "date")
     def _onchange_employee_id_date_attendance(self):
@@ -1503,15 +1529,14 @@ class HrShortageRequest(models.Model):
             if rec.request_type == "no_punch":
                 check_in_dt = rec.check_in
                 check_out_dt = rec.check_out
+            elif rec._applies_scheduled_shift():
+                check_in_dt, check_out_dt = rec._get_shortage_shift_datetimes()
             else:
                 scheduled_check_in, scheduled_check_out = Attendance._get_auto_attendance_datetimes(
                     rec.employee_id, rec.date
                 )
-                if rec._applies_scheduled_shift():
-                    check_in_dt, check_out_dt = scheduled_check_in, scheduled_check_out
-                else:
-                    check_in_dt = rec.check_in or scheduled_check_in
-                    check_out_dt = rec.check_out or scheduled_check_out
+                check_in_dt = rec.check_in or scheduled_check_in
+                check_out_dt = rec.check_out or scheduled_check_out
 
             if attendance_id:
                 attendance_id.sudo().with_context(
