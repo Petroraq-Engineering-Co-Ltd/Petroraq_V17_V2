@@ -647,19 +647,53 @@ class HrShortageRequest(models.Model):
         self.ensure_one()
         if not self.employee_id or not self.date:
             return
-        day_start = datetime.combine(self.date, time.min)
-        day_end = day_start + timedelta(days=1)
-        attendance_id = self.env["hr.attendance"].sudo().search([
-            ("employee_id", "=", self.employee_id.id),
-            ("check_in", ">=", day_start),
-            ("check_in", "<", day_end),
-        ], limit=1)
+        attendance_id = self._get_day_attendance(self.employee_id._origin, self.date)
         if attendance_id:
             self.check_in = attendance_id.check_in
             self.check_out = attendance_id.check_out
-            self.shortage_time = attendance_id.shortage_time or False
+        self.shortage_time = self._get_attendance_shortage_time(attendance_id)
 
     # endregion [Onchange Methods]
+
+    # region [Shortage Time]
+
+    @api.model
+    def _get_day_attendance(self, employee, date):
+        """First attendance of `employee` whose check-in falls on `date` in
+        the employee's timezone."""
+        if not employee or not date:
+            return self.env["hr.attendance"]
+        # sudo: approvers may not read the employee's attendances
+        Attendance = self.env["hr.attendance"].sudo()
+        day_start, day_end, _timezone = Attendance._get_auto_attendance_day_bounds(
+            employee.sudo(), fields.Date.to_date(date)
+        )
+        return Attendance.search([
+            ("employee_id", "=", employee.id),
+            ("check_in", ">=", fields.Datetime.to_string(day_start)),
+            ("check_in", "<", fields.Datetime.to_string(day_end)),
+        ], order="check_in", limit=1)
+
+    @api.model
+    def _get_attendance_shortage_time(self, attendance):
+        # shortage_time on hr.attendance comes from de_hr_workspace_attendance
+        if not attendance or "shortage_time" not in attendance._fields:
+            return False
+        return attendance.shortage_time or False
+
+    def _fill_shortage_time(self):
+        """Set the Shortage Time of draft shortage requests from the
+        employee's attendance of that date, whoever created the request."""
+        for rec in self.sudo().filtered(
+            lambda r: r.state == "draft" and r.request_type == "shortage" and r.employee_id and r.date
+        ):
+            shortage_time = rec._get_attendance_shortage_time(
+                rec._get_day_attendance(rec.employee_id, rec.date)
+            )
+            if shortage_time != (rec.shortage_time or False):
+                super(HrShortageRequest, rec).write({"shortage_time": shortage_time})
+
+    # endregion [Shortage Time]
 
     # region [Emails]
 
@@ -1528,6 +1562,9 @@ class HrShortageRequest(models.Model):
         records = super().create(vals_list)
         for rec in records:
             rec.sudo().write(rec._prepare_approver_vals())
+        # Backend form (read-only field), imports, RPC: the request gets the
+        # attendance shortage even when the caller did not pass it.
+        records.filtered(lambda rec: not rec.shortage_time)._fill_shortage_time()
         return records
 
     def write(self, vals):
@@ -1542,7 +1579,10 @@ class HrShortageRequest(models.Model):
                 employee = self.env["hr.employee"].sudo().browse(vals["employee_id"])
                 if not employee or employee.user_id != self.env.user:
                     raise AccessError(_("You can only create shortage requests for yourself."))
-        return super().write(vals)
+        res = super().write(vals)
+        if "shortage_time" not in vals and {"employee_id", "date", "request_type"}.intersection(vals):
+            self._fill_shortage_time()
+        return res
 
     def unlink(self):
         enforce_self_only = not self.env.su and not self._user_can_select_any_employee()

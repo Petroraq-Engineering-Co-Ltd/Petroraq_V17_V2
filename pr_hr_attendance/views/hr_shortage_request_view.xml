@@ -119,7 +119,7 @@
                             <field name="employee_manager_id" options="{'no_create': True, 'no_edit': True}" invisible="1"/>
                             <field name="hr_supervisor_ids" options="{'no_create': True, 'no_edit': True}" widget="many2many_tags" invisible="1"/>
                             <field name="hr_manager_ids" options="{'no_create': True, 'no_edit': True}" widget="many2many_tags" invisible="1"/>
-                            <field name="shortage_time"/>
+                            <field name="shortage_time" force_save="1"/>
                             <field name="apply_scheduled_shift" invisible="not apply_scheduled_shift or request_type != 'shortage'"/>
                             <field name="scheduled_check_in" invisible="not scheduled_check_in"/>
                             <field name="scheduled_check_out" invisible="not scheduled_check_out"/>
