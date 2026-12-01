@@ -269,3 +269,20 @@ class TestShortageRequestWizard(HttpCase):
                 self.assertEqual(attendance.check_in, expected_in)
                 self.assertEqual(attendance.check_out, expected_out)
                 self.assertEqual(attendance.attendance_day_status, "normal")
+
+    def test_shortage_time_respects_one_hour_flex_window(self):
+        # 09:15 - 19:00 Riyadh (9h45m worked) still has a 15-minute late shortage
+        late_with_full_hours = self._punch(
+            datetime(2026, 6, 10, 6, 15),
+            datetime(2026, 6, 10, 16, 0),
+        )
+        self.assertEqual(late_with_full_hours.shortage_time, "15 mins")
+        self.assertTrue(late_with_full_hours.can_request_shortage)
+
+        # 08:20 - 17:20 Riyadh is within the 1h flex window and completes 9h
+        within_flex = self._punch(
+            datetime(2026, 6, 11, 5, 20),
+            datetime(2026, 6, 11, 14, 20),
+        )
+        self.assertFalse(within_flex.shortage_time)
+        self.assertFalse(within_flex.can_request_shortage)
