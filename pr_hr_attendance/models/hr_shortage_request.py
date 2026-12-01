@@ -624,9 +624,14 @@ class HrShortageRequest(models.Model):
         ).astimezone(pytz.UTC).replace(tzinfo=None)
         target_check_in = min(actual_check_in, cutoff_utc)
         shift_duration = scheduled_check_out - scheduled_check_in
-        return target_check_in, target_check_in + shift_duration
+        target_check_out = target_check_in + shift_duration
+        if self.check_out:
+            actual_check_out = fields.Datetime.to_datetime(self.check_out)
+            if actual_check_out > actual_check_in:
+                target_check_out = max(actual_check_out, target_check_out)
+        return target_check_in, target_check_out
 
-    @api.depends("apply_scheduled_shift", "request_type", "employee_id", "date", "check_in")
+    @api.depends("apply_scheduled_shift", "request_type", "employee_id", "date", "check_in", "check_out")
     def _compute_scheduled_shift(self):
         for rec in self:
             check_in = check_out = False
