@@ -1,6 +1,7 @@
 from odoo import models, fields, tools, api, exceptions, _
 from odoo.exceptions import UserError, ValidationError
 from odoo.tools import date_utils
+from odoo.tools.float_utils import float_compare
 from collections import defaultdict
 
 
@@ -28,6 +29,104 @@ class HrPayslipRun(models.Model):
     ], string='Approval Status', default='draft', copy=False, tracking=True)
 
     rejection_reason = fields.Text(string="Rejection Reason", readonly=True, tracking=True)
+    budget_id = fields.Many2one(
+        "crossovered.budget",
+        string="Budget",
+        domain="[('state', 'in', ('validate', 'done')), ('pr_under_revision', '=', False), ('company_id', '=', company_id)]",
+        tracking=True,
+        copy=False,
+    )
+    currency_id = fields.Many2one("res.currency", related="company_id.currency_id", readonly=True)
+    budget_amount_total = fields.Monetary(
+        related="budget_id.budget_amount_total",
+        string="Budget Total",
+        currency_field="currency_id",
+        readonly=True,
+    )
+    budget_remaining_amount = fields.Monetary(
+        related="budget_id.budget_remaining_amount",
+        string="Budget Remaining",
+        currency_field="currency_id",
+        readonly=True,
+    )
+    budget_deduction_amount = fields.Monetary(
+        string="Budget Deduction Amount",
+        currency_field="currency_id",
+        compute="_compute_budget_deduction_amount",
+        store=True,
+        help="Total Gross of non-held payslips plus payroll bank charges (excluding VAT).",
+    )
+
+    @api.depends(
+        "slip_ids",
+        "slip_ids.hold_salary",
+        "slip_ids.employee_id",
+        "slip_ids.line_ids.total",
+        "slip_ids.line_ids.salary_rule_id.code",
+        "slip_ids.line_ids.category_id.code",
+        "company_id.currency_id",
+    )
+    def _compute_budget_deduction_amount(self):
+        for rec in self:
+            pay_slips = rec.slip_ids.filtered(lambda s: not s.hold_salary)
+            if not pay_slips:
+                rec.budget_deduction_amount = 0.0
+                continue
+            gross_total = 0.0
+            for slip in pay_slips:
+                gross_lines = slip.line_ids.filtered(
+                    lambda l: (l.salary_rule_id.code or "").strip().upper() == "GROSS"
+                )
+                if gross_lines:
+                    gross_total += sum(gross_lines.mapped("total"))
+                else:
+                    gross_total += sum(
+                        l.total
+                        for l in slip.line_ids
+                        if (l.category_id.code or "").strip().upper() in ("BASIC", "ALW") and l.total > 0
+                    )
+            currency = rec.company_id.currency_id or self.env.company.currency_id
+            employee_count = len(pay_slips.mapped("employee_id"))
+            charge_amount = currency.round(self.PAYROLL_BANK_CHARGE_PER_EMPLOYEE * employee_count)
+            rec.budget_deduction_amount = currency.round(gross_total + charge_amount)
+
+    def _is_budget_reserved(self):
+        self.ensure_one()
+        return self.approval_state in ("submitted", "approved") or self.state in ("close", "paid")
+
+    def _check_budget_for_batch(self):
+        for rec in self:
+            if not rec.budget_id:
+                raise ValidationError(_("Please select a Budget before submitting or approving this Payslip Batch."))
+            budget = rec.budget_id.sudo()
+            if budget.company_id and rec.company_id and budget.company_id != rec.company_id:
+                raise ValidationError(_(
+                    "Selected Budget %(budget)s belongs to %(budget_company)s, not %(batch_company)s."
+                ) % {
+                    "budget": budget.display_name,
+                    "budget_company": budget.company_id.display_name,
+                    "batch_company": rec.company_id.display_name,
+                })
+            target_date = rec.date_end or rec.date_start or fields.Date.context_today(rec)
+            budget._check_active_for_date(target_date)
+            if rec.date_start and rec.date_end and rec.date_start != rec.date_end:
+                budget._check_active_for_date(rec.date_start)
+
+            currency = rec.company_id.currency_id or budget.currency_id or self.env.company.currency_id
+            deduction = rec.budget_deduction_amount
+            already_reserved = deduction if rec._is_budget_reserved() else 0.0
+            available_remaining = currency.round((budget.budget_remaining_amount or 0.0) + already_reserved)
+            if float_compare(deduction, available_remaining, precision_rounding=currency.rounding) > 0:
+                raise ValidationError(_(
+                    "Payslip Batch %(batch)s deduction (%(deduction).2f %(currency)s) exceeds the remaining balance "
+                    "(%(remaining).2f %(currency)s) on Budget %(budget)s."
+                ) % {
+                    "batch": rec.name,
+                    "deduction": deduction,
+                    "remaining": available_remaining,
+                    "currency": currency.symbol or currency.name or "",
+                    "budget": budget.display_name,
+                })
 
     @api.depends("state")
     def _compute_approval_state(self):
@@ -141,6 +240,7 @@ class HrPayslipRun(models.Model):
             self.batch_employee_ids.unlink()
         if self.batch_summary_ids:
             self.batch_summary_ids.unlink()
+        self.write({"approval_state": "draft"})
         return res
 
     def action_hr_reject_batch(self):
@@ -171,6 +271,7 @@ class HrPayslipRun(models.Model):
         for rec in self:
             if rec.approval_state != 'draft':
                 raise UserError(_("Only batches in 'New' state can be submitted to HR."))
+            rec._check_budget_for_batch()
             rec.approval_state = 'submitted'
             rec.rejection_reason = False
 
@@ -333,6 +434,7 @@ class HrPayslipRun(models.Model):
         return vals
 
     def action_validate(self):
+        self._check_budget_for_batch()
         res = super().action_validate()
         journal = self.env.ref('pr_account.journal_journal_voucher')
 

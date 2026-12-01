@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<odoo>
+    <record id="view_budget_form_inherit_payslip_batch" model="ir.ui.view">
+        <field name="name">crossovered.budget.form.inherit.payslip.batch</field>
+        <field name="model">crossovered.budget</field>
+        <field name="inherit_id" ref="pr_custom_purchase.view_budget_form_inherit_expense_type"/>
+        <field name="arch" type="xml">
+            <xpath expr="//div[@name='button_box']" position="inside">
+                <field name="payslip_batch_count" invisible="1"/>
+                <button class="oe_stat_button"
+                        name="action_view_budget_payslip_batches"
+                        type="object"
+                        icon="fa-money"
+                        invisible="payslip_batch_count == 0">
+                    <field name="payslip_batch_count" widget="statinfo" string="Payslip Batches"/>
+                </button>
+            </xpath>
+
+            <xpath expr="//notebook" position="inside">
+                <page string="Payslip Batches" name="related_payslip_batches">
+                    <field name="payslip_batch_ids" nolabel="1" readonly="1">
+                        <tree create="0" delete="0">
+                            <field name="name"/>
+                            <field name="date_start"/>
+                            <field name="date_end"/>
+                            <field name="budget_deduction_amount" sum="Total" widget="monetary"/>
+                            <field name="currency_id" column_invisible="1"/>
+                            <field name="salary_journal_entry_id"/>
+                            <field name="approval_state" widget="badge"
+                                   decoration-success="approval_state == 'approved'"
+                                   decoration-warning="approval_state == 'submitted'"
+                                   decoration-danger="approval_state == 'rejected'"/>
+                            <field name="state" widget="badge"/>
+                        </tree>
+                    </field>
+                </page>
+            </xpath>
+        </field>
+    </record>
+</odoo>

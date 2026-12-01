@@ -54,7 +54,20 @@
 
 
             <sheet position="inside">
-
+                <group name="budget_group" string="Budget">
+                    <group>
+                        <field name="company_id" invisible="1"/>
+                        <field name="currency_id" invisible="1"/>
+                        <field name="budget_id"
+                               readonly="approval_state != 'draft'"
+                               options="{'no_create': True, 'no_create_edit': True}"/>
+                        <field name="budget_deduction_amount" readonly="1"/>
+                    </group>
+                    <group invisible="not budget_id">
+                        <field name="budget_amount_total" readonly="1"/>
+                        <field name="budget_remaining_amount" readonly="1"/>
+                    </group>
+                </group>
 
                 <notebook>
                     <page name="batch_employee_summary" string="Employee Summary" invisible="state == 'draft'">
