@@ -128,7 +128,7 @@ class HrShortageRequest(models.Model):
     can_reset_to_draft = fields.Boolean(compute='_compute_can_reset_to_draft')
     shortage_time = fields.Text(string="Shortage Time", readonly=True)
     apply_scheduled_shift = fields.Boolean(
-        string="Apply Full Scheduled Shift", readonly=True, copy=False,
+        string="Apply Full Scheduled Shift", copy=False,
         help="Final approval sets the attendance of the day to the employee's scheduled "
              "shift instead of the Actual Check In and Check Out.",
     )
@@ -323,6 +323,7 @@ class HrShortageRequest(models.Model):
                 user._is_admin()
                 or user.has_group(HR_SUPERVISOR_GROUP)
                 or user.has_group(HR_MANAGER_GROUP)
+                or user.has_group(MD_GROUP)
                 or user.has_group("hr_attendance.group_hr_attendance_officer")
             )
         )
@@ -531,9 +532,14 @@ class HrShortageRequest(models.Model):
 
     # region [Compute Methods]
 
+    # "state" is a dependency only so the onchange of a new (unsaved) record
+    # computes this field; without a field dependency it stays False there.
+    @api.depends("state")
     @api.depends_context("uid")
     def _compute_can_select_employee(self):
-        self.can_select_employee = self._user_can_select_any_employee()
+        can_select = self._user_can_select_any_employee()
+        for rec in self:
+            rec.can_select_employee = can_select
 
     @api.depends("state", "employee_id", "employee_id.user_id", "employee_id.parent_id.user_id",
                  "employee_manager_id", "employee_manager_id.user_id", "create_uid")
@@ -595,16 +601,43 @@ class HrShortageRequest(models.Model):
                 and rec._user_can_reset_to_draft(user)
             )
 
-    @api.depends("apply_scheduled_shift", "request_type", "employee_id", "date")
-    def _compute_scheduled_shift(self):
+    def _get_shortage_shift_datetimes(self):
+        """Return (check_in, check_out) for an `apply_scheduled_shift` request.
+
+        Starts from the employee's actual check-in when present, capped at the
+        09:00:00 local cutoff so late arrivals still become present on approval,
+        and sets check-out to complete the full scheduled shift duration.
+        """
+        self.ensure_one()
         Attendance = self.env["hr.attendance"].sudo()
+        employee = self.sudo().employee_id._origin
+        scheduled_check_in, scheduled_check_out = Attendance._get_auto_attendance_datetimes(
+            employee, self.date
+        )
+        if not self.check_in:
+            return scheduled_check_in, scheduled_check_out
+        timezone = pytz.timezone(Attendance._get_auto_attendance_timezone(employee))
+        actual_check_in = fields.Datetime.to_datetime(self.check_in)
+        local_check_in = pytz.UTC.localize(actual_check_in).astimezone(timezone)
+        cutoff_utc = timezone.localize(
+            datetime.combine(local_check_in.date(), Attendance._LATE_ABSENT_CUTOFF_TIME)
+        ).astimezone(pytz.UTC).replace(tzinfo=None)
+        target_check_in = min(actual_check_in, cutoff_utc)
+        shift_duration = scheduled_check_out - scheduled_check_in
+        target_check_out = target_check_in + shift_duration
+        if self.check_out:
+            actual_check_out = fields.Datetime.to_datetime(self.check_out)
+            if actual_check_out > actual_check_in:
+                target_check_out = max(actual_check_out, target_check_out)
+        return target_check_in, target_check_out
+
+    @api.depends("apply_scheduled_shift", "request_type", "employee_id", "date", "check_in", "check_out")
+    def _compute_scheduled_shift(self):
         for rec in self:
             check_in = check_out = False
             if rec._applies_scheduled_shift() and rec.employee_id and rec.date:
                 # sudo: approvers may not read the employee's contract and calendar
-                check_in, check_out = Attendance._get_auto_attendance_datetimes(
-                    rec.sudo().employee_id._origin, rec.date
-                )
+                check_in, check_out = rec._get_shortage_shift_datetimes()
             rec.scheduled_check_in = check_in
             rec.scheduled_check_out = check_out
 
@@ -636,24 +669,64 @@ class HrShortageRequest(models.Model):
         if self.employee_id.company_id:
             self.company_id = self.employee_id.company_id.id
 
+    @api.onchange("request_type")
+    def _onchange_request_type(self):
+        for rec in self:
+            if rec.request_type == "no_punch":
+                rec.apply_scheduled_shift = False
+
     @api.onchange("employee_id", "date")
     def _onchange_employee_id_date_attendance(self):
         self.ensure_one()
         if not self.employee_id or not self.date:
             return
-        day_start = datetime.combine(self.date, time.min)
-        day_end = day_start + timedelta(days=1)
-        attendance_id = self.env["hr.attendance"].sudo().search([
-            ("employee_id", "=", self.employee_id.id),
-            ("check_in", ">=", day_start),
-            ("check_in", "<", day_end),
-        ], limit=1)
+        attendance_id = self._get_day_attendance(self.employee_id._origin, self.date)
         if attendance_id:
             self.check_in = attendance_id.check_in
             self.check_out = attendance_id.check_out
-            self.shortage_time = attendance_id.shortage_time or False
+        self.shortage_time = self._get_attendance_shortage_time(attendance_id)
 
     # endregion [Onchange Methods]
+
+    # region [Shortage Time]
+
+    @api.model
+    def _get_day_attendance(self, employee, date):
+        """First attendance of `employee` whose check-in falls on `date` in
+        the employee's timezone."""
+        if not employee or not date:
+            return self.env["hr.attendance"]
+        # sudo: approvers may not read the employee's attendances
+        Attendance = self.env["hr.attendance"].sudo()
+        day_start, day_end, _timezone = Attendance._get_auto_attendance_day_bounds(
+            employee.sudo(), fields.Date.to_date(date)
+        )
+        return Attendance.search([
+            ("employee_id", "=", employee.id),
+            ("check_in", ">=", fields.Datetime.to_string(day_start)),
+            ("check_in", "<", fields.Datetime.to_string(day_end)),
+        ], order="check_in", limit=1)
+
+    @api.model
+    def _get_attendance_shortage_time(self, attendance):
+        # shortage_time on hr.attendance comes from de_hr_workspace_attendance
+        if not attendance or "shortage_time" not in attendance._fields:
+            return False
+        return attendance.shortage_time or False
+
+    def _fill_shortage_time(self):
+        """Set the Shortage Time of draft shortage requests from the
+        employee's attendance of that date, whoever created the request."""
+        for rec in self.sudo().filtered(
+            lambda r: r.state == "draft" and r.request_type == "shortage" and r.employee_id and r.date
+        ):
+            shortage_time = rec._get_attendance_shortage_time(
+                rec._get_day_attendance(rec.employee_id, rec.date)
+            )
+            if shortage_time != (rec.shortage_time or False):
+                super(HrShortageRequest, rec).write({"shortage_time": shortage_time})
+
+    # endregion [Shortage Time]
 
     # region [Emails]
 
@@ -1463,15 +1536,14 @@ class HrShortageRequest(models.Model):
             if rec.request_type == "no_punch":
                 check_in_dt = rec.check_in
                 check_out_dt = rec.check_out
+            elif rec._applies_scheduled_shift():
+                check_in_dt, check_out_dt = rec._get_shortage_shift_datetimes()
             else:
                 scheduled_check_in, scheduled_check_out = Attendance._get_auto_attendance_datetimes(
                     rec.employee_id, rec.date
                 )
-                if rec._applies_scheduled_shift():
-                    check_in_dt, check_out_dt = scheduled_check_in, scheduled_check_out
-                else:
-                    check_in_dt = rec.check_in or scheduled_check_in
-                    check_out_dt = rec.check_out or scheduled_check_out
+                check_in_dt = rec.check_in or scheduled_check_in
+                check_out_dt = rec.check_out or scheduled_check_out
 
             if attendance_id:
                 attendance_id.sudo().with_context(
@@ -1522,6 +1594,9 @@ class HrShortageRequest(models.Model):
         records = super().create(vals_list)
         for rec in records:
             rec.sudo().write(rec._prepare_approver_vals())
+        # Backend form (read-only field), imports, RPC: the request gets the
+        # attendance shortage even when the caller did not pass it.
+        records.filtered(lambda rec: not rec.shortage_time)._fill_shortage_time()
         return records
 
     def write(self, vals):
@@ -1536,7 +1611,10 @@ class HrShortageRequest(models.Model):
                 employee = self.env["hr.employee"].sudo().browse(vals["employee_id"])
                 if not employee or employee.user_id != self.env.user:
                     raise AccessError(_("You can only create shortage requests for yourself."))
-        return super().write(vals)
+        res = super().write(vals)
+        if "shortage_time" not in vals and {"employee_id", "date", "request_type"}.intersection(vals):
+            self._fill_shortage_time()
+        return res
 
     def unlink(self):
         enforce_self_only = not self.env.su and not self._user_can_select_any_employee()

@@ -34,7 +34,7 @@
 
                 <field name="po_issued_to"/>
 
-                <field name="total_excl_vat"/>
+                <field name="total_excl_vat" sum="Total"/>
             </tree>
         </field>
     </record>

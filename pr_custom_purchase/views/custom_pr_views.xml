@@ -92,7 +92,7 @@
                            decoration-success="approval == 'approved'"
                            decoration-danger="approval == 'rejected'"
                            decoration-info="approval == 'pending'"/>
-                    <field name="total_excl_vat"/>
+                    <field name="total_excl_vat" sum="Total"/>
                 </tree>
             </field>
         </record>
