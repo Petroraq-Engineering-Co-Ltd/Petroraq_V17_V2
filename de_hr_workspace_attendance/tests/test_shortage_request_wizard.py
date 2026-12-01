@@ -223,3 +223,49 @@ class TestShortageRequestWizard(HttpCase):
                 self._short_punch(), attachment_ids=[Command.set(foreign.ids)],
             ).action_submit()
         self.assertFalse(foreign.res_id)
+
+    def test_workspace_shortage_keeps_actual_checkin_or_caps_at_nine(self):
+        cases = (
+            (
+                "08:20 Riyadh stays 08:20 and completes 9h to 17:20",
+                datetime(2026, 6, 6, 5, 20),
+                datetime(2026, 6, 6, 12, 0),
+                datetime(2026, 6, 6, 5, 20),
+                datetime(2026, 6, 6, 14, 20),
+            ),
+            (
+                "09:14 Riyadh caps at 09:00 and completes 9h to 18:00",
+                datetime(2026, 6, 7, 6, 14),
+                datetime(2026, 6, 7, 13, 0),
+                datetime(2026, 6, 7, 6, 0),
+                datetime(2026, 6, 7, 15, 0),
+            ),
+            (
+                "09:14 Riyadh to 18:00 fixes only check-in to 09:00",
+                datetime(2026, 6, 8, 6, 14),
+                datetime(2026, 6, 8, 15, 0),
+                datetime(2026, 6, 8, 6, 0),
+                datetime(2026, 6, 8, 15, 0),
+            ),
+            (
+                "09:14 Riyadh to 18:30 fixes check-in and keeps 18:30 check-out",
+                datetime(2026, 6, 9, 6, 14),
+                datetime(2026, 6, 9, 15, 30),
+                datetime(2026, 6, 9, 6, 0),
+                datetime(2026, 6, 9, 15, 30),
+            ),
+        )
+        for label, actual_in, actual_out, expected_in, expected_out in cases:
+            with self.subTest(label):
+                attendance = self._punch(actual_in, actual_out)
+                self.assertTrue(attendance.can_request_shortage)
+                wizard = self._wizard(attendance)
+                self.assertEqual(wizard.scheduled_check_in, expected_in)
+                self.assertEqual(wizard.scheduled_check_out, expected_out)
+                wizard.action_submit()
+                request = self._requests().filtered(lambda r: r.date == actual_in.date())
+                request.sudo()._finalize_approval(actor=self.manager_user, approval_date=actual_out)
+                attendance.invalidate_recordset(["check_in", "check_out", "attendance_day_status"])
+                self.assertEqual(attendance.check_in, expected_in)
+                self.assertEqual(attendance.check_out, expected_out)
+                self.assertEqual(attendance.attendance_day_status, "normal")
