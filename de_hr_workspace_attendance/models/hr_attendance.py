@@ -1,4 +1,4 @@
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 
 import pytz
 
@@ -143,11 +143,11 @@ class HrAttendance(models.Model):
             day_end.astimezone(pytz.UTC).replace(tzinfo=None),
         )
 
-    def _get_planned_hours_for_shortage_date(self, target_date):
+    def _get_planned_window_for_shortage_date(self, target_date):
         self.ensure_one()
         calendar = self._get_shortage_calendar()
         if not calendar:
-            return 0.0
+            return None, None
 
         weekday = str(target_date.weekday())
         attendance_lines = calendar.attendance_ids.filtered(
@@ -157,11 +157,53 @@ class HrAttendance(models.Model):
                 and (not attendance.date_to or attendance.date_to >= target_date)
         )
         if not attendance_lines:
+            return None, None
+
+        return min(attendance_lines.mapped("hour_from")), max(attendance_lines.mapped("hour_to"))
+
+    def _get_planned_hours_for_shortage_date(self, target_date):
+        start_hour, end_hour = self._get_planned_window_for_shortage_date(target_date)
+        if start_hour is None or end_hour is None:
+            return 0.0
+        return max(end_hour - start_hour, 0.0)
+
+    def _get_shortage_hours_for_shortage_date(self, target_date):
+        """Return total shortage hours using the schedule's 1-hour flexible window.
+
+        Late arrival beyond ``schedule_start + 1h`` counts as late shortage even
+        when total worked hours meet the shift duration, and early departure
+        before ``clamped_start + shift_duration`` counts as early shortage.
+        """
+        self.ensure_one()
+        start_hour, end_hour = self._get_planned_window_for_shortage_date(target_date)
+        if start_hour is None or end_hour is None:
             return 0.0
 
-        start_hour = min(attendance_lines.mapped("hour_from"))
-        end_hour = max(attendance_lines.mapped("hour_to"))
-        return max(end_hour - start_hour, 0.0)
+        attendances = self._get_shortage_day_attendances(target_date)
+        if not attendances or attendances.filtered(lambda attendance: not attendance.check_out):
+            return 0.0
+
+        timezone = pytz.timezone(self._get_shortage_timezone_name())
+        day_midnight = datetime.combine(target_date, time.min)
+        scheduled_start = timezone.localize(day_midnight + timedelta(minutes=round(start_hour * 60)))
+        scheduled_end = timezone.localize(day_midnight + timedelta(minutes=round(end_hour * 60)))
+        if scheduled_end <= scheduled_start:
+            scheduled_end += timedelta(days=1)
+
+        scheduled_start_utc = scheduled_start.astimezone(pytz.UTC).replace(tzinfo=None)
+        scheduled_end_utc = scheduled_end.astimezone(pytz.UTC).replace(tzinfo=None)
+        flex_start_utc = scheduled_start_utc - timedelta(hours=1)
+        flex_end_utc = scheduled_start_utc + timedelta(hours=1)
+        shift_duration = scheduled_end_utc - scheduled_start_utc
+
+        earliest_check_in = fields.Datetime.to_datetime(min(attendances.mapped("check_in")))
+        latest_check_out = fields.Datetime.to_datetime(max(attendances.mapped("check_out")))
+
+        late_seconds = max((earliest_check_in - flex_end_utc).total_seconds(), 0.0)
+        clamped_start_utc = min(max(earliest_check_in, flex_start_utc), flex_end_utc)
+        target_end_utc = clamped_start_utc + shift_duration
+        early_seconds = max((target_end_utc - latest_check_out).total_seconds(), 0.0)
+        return (late_seconds + early_seconds) / 3600.0
 
     def _get_shortage_day_attendances(self, target_date):
         self.ensure_one()
@@ -207,9 +249,7 @@ class HrAttendance(models.Model):
                 continue
 
             shortage_date = rec._get_shortage_local_date()
-            planned_hours = rec._get_planned_hours_for_shortage_date(shortage_date)
-            attendance_span_hours = rec._get_attendance_span_hours_for_shortage_date(shortage_date)
-            shortage_hours = max((planned_hours or 0.0) - (attendance_span_hours or 0.0), 0.0)
+            shortage_hours = rec._get_shortage_hours_for_shortage_date(shortage_date)
             if shortage_hours > 0:
                 rec.shortage_time = rec._format_shortage_time(shortage_hours)
             is_late_checkin = rec._is_late_absent_local_datetime(
