@@ -212,16 +212,24 @@ class HrAttendance(models.Model):
             shortage_hours = max((planned_hours or 0.0) - (attendance_span_hours or 0.0), 0.0)
             if shortage_hours > 0:
                 rec.shortage_time = rec._format_shortage_time(shortage_hours)
+            is_late_checkin = rec._is_late_absent_local_datetime(
+                rec._attendance_local_datetime(rec.check_in)
+            )
+            if shortage_hours > 0 or is_late_checkin:
                 today_date = fields.Date.context_today(rec.with_context(tz=rec._get_shortage_timezone_name()))
                 rec.show_shortage_button = shortage_date == today_date or today_date == (shortage_date + relativedelta(days=1))
 
-    @api.depends("employee_id", "check_out", "shortage_time")
+    @api.depends("employee_id", "check_in", "check_out", "shortage_time")
     @api.depends_context("uid")
     def _compute_can_request_shortage(self):
         for rec in self:
+            is_late_checkin = bool(
+                rec.check_in
+                and rec._is_late_absent_local_datetime(rec._attendance_local_datetime(rec.check_in))
+            )
             rec.can_request_shortage = bool(
                 rec.check_out
-                and rec.shortage_time
+                and (rec.shortage_time or is_late_checkin)
                 and rec.sudo().employee_id.user_id == self.env.user
             )
 
