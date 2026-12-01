@@ -286,3 +286,62 @@ class TestShortageRequestWizard(HttpCase):
         )
         self.assertFalse(within_flex.shortage_time)
         self.assertFalse(within_flex.can_request_shortage)
+
+    def test_shortage_time_is_dynamic_for_custom_working_schedules(self):
+        early_calendar = self.env["resource.calendar"].create({
+            "name": "Early Shift 07:00 - 16:00",
+            "tz": "Asia/Riyadh",
+            "company_id": self.company.id,
+            "attendance_ids": [Command.clear()] + [Command.create({
+                "name": str(day), "dayofweek": str(day), "day_period": "morning",
+                "hour_from": 7, "hour_to": 16,
+            }) for day in range(7)],
+        })
+        self.employee.resource_calendar_id = early_calendar
+        # 08:15 - 17:15 Riyadh on 07:00-16:00 (flex end 08:00) -> 15 mins late shortage
+        early_shift_late = self._punch(
+            datetime(2026, 6, 12, 5, 15),
+            datetime(2026, 6, 12, 14, 15),
+        )
+        self.assertEqual(early_shift_late.shortage_time, "15 mins")
+        self.assertTrue(early_shift_late.can_request_shortage)
+
+        late_calendar = self.env["resource.calendar"].create({
+            "name": "Late Shift 10:00 - 19:00",
+            "tz": "Asia/Riyadh",
+            "company_id": self.company.id,
+            "attendance_ids": [Command.clear()] + [Command.create({
+                "name": str(day), "dayofweek": str(day), "day_period": "morning",
+                "hour_from": 10, "hour_to": 19,
+            }) for day in range(7)],
+        })
+        self.employee.resource_calendar_id = late_calendar
+        # 09:30 - 18:30 Riyadh on 10:00-19:00 (flex window 09:00-11:00) -> no shortage
+        late_shift_ontime = self._punch(
+            datetime(2026, 6, 13, 6, 30),
+            datetime(2026, 6, 13, 15, 30),
+        )
+        self.assertFalse(late_shift_ontime.shortage_time)
+        self.assertFalse(late_shift_ontime.can_request_shortage)
+
+    def test_shortage_without_one_hour_relaxation(self):
+        strict_calendar = self.env["resource.calendar"].create({
+            "name": "Strict Shift 08:00 - 17:00",
+            "tz": "Asia/Riyadh",
+            "allow_one_hour_relaxation": False,
+            "attendance_ids": [Command.clear()] + [Command.create({
+                "name": str(day), "dayofweek": str(day), "day_period": "morning",
+                "hour_from": 8, "hour_to": 17,
+            }) for day in range(7)],
+        })
+        self.employee.resource_calendar_id = strict_calendar
+        # 08:15 - 17:15 Riyadh without relaxation -> 15 mins shortage and caps at 08:00
+        punch = self._punch(
+            datetime(2026, 6, 14, 5, 15),
+            datetime(2026, 6, 14, 14, 15),
+        )
+        self.assertEqual(punch.shortage_time, "15 mins")
+        self.assertTrue(punch.can_request_shortage)
+        wizard = self._wizard(punch)
+        self.assertEqual(wizard.scheduled_check_in, datetime(2026, 6, 14, 5, 0))
+        self.assertEqual(wizard.scheduled_check_out, datetime(2026, 6, 14, 14, 15))

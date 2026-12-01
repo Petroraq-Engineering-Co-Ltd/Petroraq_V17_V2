@@ -26,11 +26,46 @@ class HrAttendance(models.Model):
     _LATE_ABSENT_CUTOFF_TIME = time(9, 0, 0)
 
     @api.model
-    def _is_late_absent_local_datetime(self, local_dt):
-        return bool(
-            local_dt
-            and local_dt.replace(microsecond=0).time() > self._LATE_ABSENT_CUTOFF_TIME
+    def _get_late_absent_cutoff_time(self, employee=None, target_date=None):
+        """Return the local late-absent cutoff time (schedule_start + 1h).
+
+        Falls back to 09:00:00 when no employee, date, or working schedule
+        line is available for that day.
+        """
+        if employee and target_date:
+            emp = employee.sudo()
+            calendar = (
+                emp.resource_calendar_id
+                or emp.contract_id.resource_calendar_id
+                or emp.company_id.resource_calendar_id
+                or self.env.company.resource_calendar_id
+            )
+            if calendar:
+                weekday = str(target_date.weekday())
+                schedule_lines = calendar.attendance_ids.filtered(
+                    lambda attendance: attendance.dayofweek == weekday
+                    and (not attendance.date_from or attendance.date_from <= target_date)
+                    and (not attendance.date_to or attendance.date_to >= target_date)
+                )
+                if schedule_lines:
+                    start_hour = min(schedule_lines.mapped("hour_from"))
+                    relaxation_hours = emp._get_attendance_relaxation_hours()
+                    cutoff_minutes = round((start_hour + relaxation_hours) * 60)
+                    return (
+                        datetime.combine(target_date, time.min)
+                        + timedelta(minutes=cutoff_minutes)
+                    ).time()
+        return self._LATE_ABSENT_CUTOFF_TIME
+
+    @api.model
+    def _is_late_absent_local_datetime(self, local_dt, employee=None, target_date=None):
+        if not local_dt:
+            return False
+        cutoff = self._get_late_absent_cutoff_time(
+            employee=employee,
+            target_date=target_date or local_dt.date(),
         )
+        return local_dt.replace(microsecond=0).time() > cutoff
 
     auto_generated_attendance = fields.Boolean(
         string="Auto Generated",
@@ -241,7 +276,12 @@ class HrAttendance(models.Model):
             local_now = attendance._attendance_local_datetime(utc_now)
             local_day = local_check_in.date()
             employee = attendance.employee_id
-            is_late = self._is_late_absent_local_datetime(local_check_in)
+            cutoff_time = self._get_late_absent_cutoff_time(
+                employee=employee, target_date=local_day
+            )
+            is_late = self._is_late_absent_local_datetime(
+                local_check_in, employee=employee, target_date=local_day
+            )
             has_valid_checkout = bool(
                 attendance.check_out and attendance.check_out > attendance.check_in
             )
@@ -257,7 +297,7 @@ class HrAttendance(models.Model):
                 reason = False
             elif is_late:
                 status = "absent"
-                reason = _("Check-in was after 09:00:00.")
+                reason = _("Check-in was after %s.") % cutoff_time.strftime("%H:%M:%S")
             elif local_now.date() > local_day:
                 status = "absent"
                 reason = _("The missing daily punch was not resolved before midnight.")
