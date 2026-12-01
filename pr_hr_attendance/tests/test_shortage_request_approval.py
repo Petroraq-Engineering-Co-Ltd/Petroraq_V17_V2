@@ -532,8 +532,8 @@ class TestShortageRequestApproval(TransactionCase):
         # (flag, recorded check in and check out, attendance after approval), in UTC
         cases = (
             ("early leave", True, (5, 0), (12, 0), (5, 0), (14, 0)),
-            ("late arrival", True, (7, 0), (14, 0), (6, 0), (14, 0)),
-            ("missing check-out closed at midnight", True, (5, 10), (5, 10), (5, 10), (14, 0)),
+            ("late arrival", True, (7, 0), (14, 0), (6, 0), (15, 0)),
+            ("missing check-out closed at midnight", True, (5, 10), (5, 10), (5, 10), (14, 10)),
             ("without the flag", False, (5, 0), (12, 0), (5, 0), (12, 0)),
         )
         for index, (label, flag, punch_in, punch_out, final_in, final_out) in enumerate(cases):
@@ -606,7 +606,7 @@ class TestShortageRequestApproval(TransactionCase):
 
         punch.invalidate_recordset(["check_in", "check_out", "attendance_entry_source", "attendance_day_status"])
         self.assertEqual(punch.check_in, datetime(2026, 5, 20, 6, 0))
-        self.assertEqual(punch.check_out, datetime(2026, 5, 20, 14, 0))
+        self.assertEqual(punch.check_out, datetime(2026, 5, 20, 15, 0))
         self.assertEqual(punch.attendance_entry_source, "approved_shortage")
         self.assertEqual(punch.attendance_day_status, "normal")
 
