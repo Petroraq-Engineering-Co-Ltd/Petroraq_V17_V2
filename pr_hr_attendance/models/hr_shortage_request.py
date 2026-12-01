@@ -606,7 +606,7 @@ class HrShortageRequest(models.Model):
 
         Starts from the employee's actual check-in when present, capped at the
         09:00:00 local cutoff so late arrivals still become present on approval,
-        while check-out always uses the working schedule end time.
+        and sets check-out to complete the full scheduled shift duration.
         """
         self.ensure_one()
         Attendance = self.env["hr.attendance"].sudo()
@@ -622,7 +622,9 @@ class HrShortageRequest(models.Model):
         cutoff_utc = timezone.localize(
             datetime.combine(local_check_in.date(), Attendance._LATE_ABSENT_CUTOFF_TIME)
         ).astimezone(pytz.UTC).replace(tzinfo=None)
-        return min(actual_check_in, cutoff_utc), scheduled_check_out
+        target_check_in = min(actual_check_in, cutoff_utc)
+        shift_duration = scheduled_check_out - scheduled_check_in
+        return target_check_in, target_check_in + shift_duration
 
     @api.depends("apply_scheduled_shift", "request_type", "employee_id", "date", "check_in")
     def _compute_scheduled_shift(self):
