@@ -610,6 +610,33 @@ class TestShortageRequestApproval(TransactionCase):
         self.assertEqual(punch.attendance_entry_source, "approved_shortage")
         self.assertEqual(punch.attendance_day_status, "normal")
 
+    def test_scheduled_shift_cap_uses_employee_schedule_not_hardcoded_nine(self):
+        calendar = self.env["resource.calendar"].create({
+            "name": "Late Shift 10:00 - 19:00",
+            "tz": "Asia/Riyadh",
+            "company_id": self.company.id,
+            "attendance_ids": [Command.clear()] + [Command.create({
+                "name": str(day), "dayofweek": str(day), "day_period": "morning",
+                "hour_from": 10, "hour_to": 19,
+            }) for day in range(7)],
+        })
+        self.employee.write({
+            "resource_calendar_id": calendar.id, "tz": "Asia/Riyadh", "compute_attendance": True,
+        })
+        # 11:20 Riyadh (08:20 UTC) on 10:00-19:00 schedule caps at 11:00 (08:00 UTC) -> 11:00-20:00 (08:00-17:00 UTC)
+        punch = self._biometric_punch(datetime(2026, 5, 22, 8, 20), datetime(2026, 5, 22, 15, 0))
+        request = self._submitted(
+            date=date(2026, 5, 22),
+            check_in=punch.check_in,
+            check_out=punch.check_out,
+            apply_scheduled_shift=True,
+        )
+        self.assertEqual(request.scheduled_check_in, datetime(2026, 5, 22, 8, 0))
+        self.assertEqual(request.scheduled_check_out, datetime(2026, 5, 22, 17, 0))
+        request.with_user(self.md_user).action_md_approve()
+        self.assertEqual(punch.check_in, datetime(2026, 5, 22, 8, 0))
+        self.assertEqual(punch.check_out, datetime(2026, 5, 22, 17, 0))
+
     def test_payroll_warning(self):
         request = self._submitted()
         self.assertFalse(request.payroll_finalized)
