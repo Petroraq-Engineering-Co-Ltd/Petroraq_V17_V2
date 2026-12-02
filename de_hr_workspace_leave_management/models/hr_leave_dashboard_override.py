@@ -315,15 +315,21 @@ class HrLeaveDashboardOverride(models.Model):
         return utc_value.astimezone(self._get_absentee_timezone(employee))
 
     @api.model
-    def _get_absentee_cutoff_time(self):
+    def _get_absentee_cutoff_time(self, employee=None, target_date=None):
+        Attendance = self.env['hr.attendance']
+        if hasattr(Attendance, '_get_late_absent_cutoff_time'):
+            return Attendance._get_late_absent_cutoff_time(employee=employee, target_date=target_date)
         return time(9, 0, 0)
 
     @api.model
-    def _is_on_time_absentee_check_in(self, local_check_in):
-        return bool(
-            local_check_in
-            and local_check_in.replace(microsecond=0).time() <= self._get_absentee_cutoff_time()
+    def _is_on_time_absentee_check_in(self, local_check_in, employee=None, target_date=None):
+        if not local_check_in:
+            return False
+        cutoff = self._get_absentee_cutoff_time(
+            employee=employee,
+            target_date=target_date or local_check_in.date(),
         )
+        return local_check_in.replace(microsecond=0).time() <= cutoff
 
     @api.model
     def _get_absentee_late_policy_start_date(self):
@@ -453,7 +459,9 @@ class HrLeaveDashboardOverride(models.Model):
                 continue
             if (
                     attendance_date < self._get_absentee_late_policy_start_date()
-                    or self._is_on_time_absentee_check_in(local_check_in)
+                    or self._is_on_time_absentee_check_in(
+                        local_check_in, employee=employee, target_date=attendance_date
+                    )
             ):
                 on_time_attendance_days.add(attendance_date)
                 late_attendance_by_day.pop(attendance_date, None)
@@ -472,6 +480,9 @@ class HrLeaveDashboardOverride(models.Model):
                     and current not in on_time_attendance_days
             ):
                 late_check_in = late_attendance_by_day.get(current)
+                cutoff_str = self._get_absentee_cutoff_time(
+                    employee=employee, target_date=current
+                ).strftime('%H:%M:%S')
                 rows.append({
                     'employee_id': employee.id,
                     'employee_code': employee.code or employee.barcode or '',
@@ -483,7 +494,7 @@ class HrLeaveDashboardOverride(models.Model):
                     'day_name': current.strftime('%A'),
                     'shift': self._get_employee_absentee_shift_label(employee, current),
                     'check_in': self._format_absentee_check_in(late_check_in),
-                    'reason': 'Late check-in after 09:00:00' if late_check_in else 'No attendance',
+                    'reason': f'Late check-in after {cutoff_str}' if late_check_in else 'No attendance',
                 })
             current += timedelta(days=1)
         return rows
@@ -732,7 +743,9 @@ class HrLeaveDashboardOverride(models.Model):
                 continue
             if (
                     attendance_date < self._get_absentee_late_policy_start_date()
-                    or self._is_on_time_absentee_check_in(local_check_in)
+                    or self._is_on_time_absentee_check_in(
+                        local_check_in, employee=attendance.employee_id, target_date=attendance_date
+                    )
             ):
                 on_time_attendance_days_map.setdefault(attendance.employee_id.id, set()).add(attendance_date)
 

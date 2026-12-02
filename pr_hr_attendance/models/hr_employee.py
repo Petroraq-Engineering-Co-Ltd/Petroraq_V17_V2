@@ -316,3 +316,17 @@ class HrEmployee(models.Model):
                 ) >= 0:
                     off_by_emp.setdefault(emp_id, set()).add(saturday)
         return enforce_from, participant_ids, off_by_emp
+
+    def _get_attendance_relaxation_hours(self):
+        """Return 1.0 when the employee's working schedule allows 1-hour relaxation, else 0.0."""
+        self.ensure_one()
+        emp = self.sudo()
+        calendar = (
+            emp.resource_calendar_id
+            or emp.contract_id.resource_calendar_id
+            or emp.company_id.resource_calendar_id
+            or self.env.company.resource_calendar_id
+        )
+        if not calendar:
+            return 1.0
+        return 1.0 if getattr(calendar, "allow_one_hour_relaxation", True) else 0.0
