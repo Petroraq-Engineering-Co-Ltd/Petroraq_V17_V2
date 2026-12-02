@@ -113,9 +113,11 @@ class PrBudgetReportWizard(models.TransientModel):
         cash_ids = set()
         bank_ids = set()
 
+        # Spent counts approved POs only; POs pending approval and approved PR
+        # reservations only hold budget (Available Amount), they are not spent.
         PurchaseOrderLine = self.env["purchase.order.line"].sudo()
         po_lines = PurchaseOrderLine.search([
-            ("order_id.state", "in", ["pending", "purchase", "done"]),
+            ("order_id.state", "in", ["purchase", "done"]),
             ("order_id.requisition_id.expense_bucket_id", "=", budget.id),
             ("analytic_distribution", "!=", False),
         ])
@@ -144,14 +146,6 @@ class PrBudgetReportWizard(models.TransientModel):
             if line_spent:
                 po_spent += line_spent
                 po_ids.add(order.id)
-
-        pr_reservation = self._get_pr_reservation_breakdown(
-            analytic,
-            date_from,
-            date_to,
-            budget,
-        )
-        po_spent += pr_reservation["amount"]
 
         voucher_sources = [
             ("pr.account.cash.payment.line", "cash_payment_id", cash_ids, "cash"),
@@ -192,60 +186,9 @@ class PrBudgetReportWizard(models.TransientModel):
             "po_spent": po_spent,
             "cash_spent": cash_spent,
             "bank_spent": bank_spent,
-            "po_count": len(po_ids) + pr_reservation["count"],
+            "po_count": len(po_ids),
             "cash_voucher_count": len(cash_ids),
             "bank_voucher_count": len(bank_ids),
-        }
-
-    def _get_pr_reservation_breakdown(
-        self,
-        analytic,
-        date_from,
-        date_to,
-        budget,
-        include_documents=False,
-    ):
-        self.ensure_one()
-        amount = 0.0
-        requisition_ids = set()
-        documents = []
-
-        PurchaseRequisition = self.env["purchase.requisition"].sudo()
-        requisitions = PurchaseRequisition.search([
-            ("approval", "=", "approved"),
-            ("expense_bucket_id", "=", budget.id),
-            ("line_ids.cost_center_id", "=", analytic.id),
-        ])
-        for requisition in requisitions:
-            requisition_date = requisition.date_request or requisition.create_date
-            if not self._date_in_period(requisition_date, date_from, date_to):
-                continue
-
-            item = requisition._current_budget_reservation_by_cost_center().get(analytic.id)
-            reserved_amount = item["amount"] if item else 0.0
-            if not reserved_amount:
-                continue
-
-            amount += reserved_amount
-            requisition_ids.add(requisition.id)
-            if include_documents:
-                documents.append({
-                    "source": _("Purchase Requisition"),
-                    "document": requisition.name or "",
-                    "date": self._format_report_date(requisition_date),
-                    "state": self._selection_label(requisition, "approval"),
-                    "partner": requisition.vendor_id.display_name or "",
-                    "description": _("Approved PR Reservation"),
-                    "amount": reserved_amount,
-                    "cost_center": analytic.display_name or "",
-                    "budget": requisition.expense_bucket_id.display_name or "",
-                    "requisition": requisition.display_name or "",
-                })
-
-        return {
-            "amount": amount,
-            "count": len(requisition_ids),
-            "documents": documents,
         }
 
     def _refresh_report_lines(self):
@@ -416,7 +359,7 @@ class PrBudgetReportWizard(models.TransientModel):
         documents = []
         PurchaseOrderLine = self.env["purchase.order.line"].sudo()
         po_lines = PurchaseOrderLine.search([
-            ("order_id.state", "in", ["pending", "purchase", "done"]),
+            ("order_id.state", "in", ["purchase", "done"]),
             ("order_id.requisition_id.expense_bucket_id", "=", report_line.budget_id.id),
             ("analytic_distribution", "!=", False),
         ])
@@ -452,16 +395,6 @@ class PrBudgetReportWizard(models.TransientModel):
                 "budget": report_line.budget_id.display_name or "",
                 "requisition": report_line.source_requisition_id.display_name or "",
             })
-
-        documents.extend(
-            self._get_pr_reservation_breakdown(
-                analytic,
-                report_line.date_from,
-                report_line.date_to,
-                report_line.budget_id,
-                include_documents=True,
-            )["documents"]
-        )
 
         voucher_sources = [
             ("pr.account.cash.payment.line", "cash_payment_id", _("Cash Payment Voucher")),
@@ -623,11 +556,11 @@ class PrBudgetReportLine(models.TransientModel):
     planned_amount = fields.Monetary(string="Budget Created", currency_field="currency_id", readonly=True)
     requested_amount = fields.Monetary(string="Requested Amount", currency_field="currency_id", readonly=True)
     spent_amount = fields.Monetary(string="Total Spent", currency_field="currency_id", readonly=True)
-    po_spent_amount = fields.Monetary(string="PR/PO Spend", currency_field="currency_id", readonly=True)
+    po_spent_amount = fields.Monetary(string="PO Spend", currency_field="currency_id", readonly=True)
     cash_spent_amount = fields.Monetary(string="CPV Spend", currency_field="currency_id", readonly=True)
     bank_spent_amount = fields.Monetary(string="BPV Spend", currency_field="currency_id", readonly=True)
     remaining_amount = fields.Monetary(string="Budget Remaining", currency_field="currency_id", readonly=True)
     utilization_rate = fields.Float(string="Utilization %", readonly=True)
-    po_count = fields.Integer(string="PR/PO Count", readonly=True)
+    po_count = fields.Integer(string="PO Count", readonly=True)
     cash_voucher_count = fields.Integer(string="CPV Count", readonly=True)
     bank_voucher_count = fields.Integer(string="BPV Count", readonly=True)
