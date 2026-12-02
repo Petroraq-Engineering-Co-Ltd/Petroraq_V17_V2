@@ -604,9 +604,10 @@ class HrShortageRequest(models.Model):
     def _get_shortage_shift_datetimes(self):
         """Return (check_in, check_out) for an `apply_scheduled_shift` request.
 
-        Starts from the employee's actual check-in when present, capped at the
-        09:00:00 local cutoff so late arrivals still become present on approval,
-        and sets check-out to complete the full scheduled shift duration.
+        Starts from the employee's actual check-in when present, capped at
+        ``scheduled_check_in + 1h`` (the 1-hour flexible morning relaxation),
+        and sets check-out to at least ``target_check_in + shift_duration``
+        while preserving any later actual check-out.
         """
         self.ensure_one()
         Attendance = self.env["hr.attendance"].sudo()
@@ -616,13 +617,10 @@ class HrShortageRequest(models.Model):
         )
         if not self.check_in:
             return scheduled_check_in, scheduled_check_out
-        timezone = pytz.timezone(Attendance._get_auto_attendance_timezone(employee))
         actual_check_in = fields.Datetime.to_datetime(self.check_in)
-        local_check_in = pytz.UTC.localize(actual_check_in).astimezone(timezone)
-        cutoff_utc = timezone.localize(
-            datetime.combine(local_check_in.date(), Attendance._LATE_ABSENT_CUTOFF_TIME)
-        ).astimezone(pytz.UTC).replace(tzinfo=None)
-        target_check_in = min(actual_check_in, cutoff_utc)
+        relaxation_hours = employee._get_attendance_relaxation_hours()
+        flex_end_utc = scheduled_check_in + timedelta(hours=relaxation_hours)
+        target_check_in = min(actual_check_in, flex_end_utc)
         shift_duration = scheduled_check_out - scheduled_check_in
         target_check_out = target_check_in + shift_duration
         if self.check_out:

@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 
 from . import hr_employee
+from . import resource_calendar
 from . import hr_attendance_sheet_batch
 from . import hr_attendance_sheet
 from . import hr_payslip

@@ -35,6 +35,7 @@
         'security/ir.model.access.csv',
         'views/hr_attendance_views.xml',
         'views/hr_employee.xml',
+        'views/resource_calendar_views.xml',
         'views/attendance_mode_change_request_views.xml',
         'views/hr_attendance_sheet_batch.xml',
         'views/hr_attendance_sheet.xml',
