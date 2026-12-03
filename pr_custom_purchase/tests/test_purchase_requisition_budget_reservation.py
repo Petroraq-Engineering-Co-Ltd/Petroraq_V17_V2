@@ -171,7 +171,15 @@ class TestPurchaseRequisitionBudgetReservation(TransactionCase):
         return requisition, po
 
     def test_only_approved_po_is_spent(self):
-        expected = {"pending": 0.0, "rejected": 0.0, "purchase": 40.0}
+        expected = {
+            "draft": 0.0,
+            "sent": 0.0,
+            "rejected": 0.0,
+            "cancel": 0.0,
+            "pending": 40.0,
+            "purchase": 40.0,
+            "done": 40.0,
+        }
         for state, amount in expected.items():
             with self.subTest(state=state):
                 _requisition, po = self._pr_with_po(state)
@@ -339,3 +347,40 @@ class TestPurchaseRequisitionBudgetReservation(TransactionCase):
                         overrun_amounts,
                         reserved_by_cost_center=cpr._amount_by_cost_center(),
                     )
+
+    def test_po_pending_submission_and_approval_budget_check(self):
+        requisition, po = self._pr_with_po("draft")
+        budget_vals = {
+            "name": "PO Pending Check Budget",
+            "state": "validate",
+            "date_from": "2026-01-01",
+            "date_to": "2026-12-31",
+            "crossovered_budget_line": [(0, 0, {
+                "analytic_account_id": self.cost_center.id,
+                "date_from": "2026-01-01",
+                "date_to": "2026-12-31",
+                "planned_amount": 40.0,
+            })],
+        }
+        if "expense_type" in self.env["crossovered.budget"]._fields:
+            budget_vals["expense_type"] = "capex"
+        requisition.expense_bucket_id = self.env["crossovered.budget"].create(budget_vals)
+
+        with patch.object(type(requisition), "_check_selected_budget_active", return_value=True):
+            # When draft exceeds remaining (remaining = 30 < 40), submission check blocks
+            with patch.object(
+                type(requisition),
+                "_get_selected_budget_remaining_by_cost_center",
+                return_value={self.cost_center.id: 30.0},
+            ):
+                with self.assertRaises(ValidationError):
+                    po._check_po_budget_on_approval()
+
+            # When pending, PO's own 40.0 is already in spent (remaining = 0.0) -> final approval passes
+            po.state = "pending"
+            with patch.object(
+                type(requisition),
+                "_get_selected_budget_remaining_by_cost_center",
+                return_value={self.cost_center.id: 0.0},
+            ):
+                po._check_po_budget_on_approval()

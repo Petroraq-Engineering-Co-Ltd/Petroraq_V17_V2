@@ -220,11 +220,13 @@ class AccountAnalyticAccount(models.Model):
     def _get_po_budget_spent_map(self, date_from=False, date_to=False, budget=False):
         """Return spent budget by analytic account.
 
-        Spent is approved Purchase Orders (Purchase Order / Done) and
-        submitted, finance-approved or posted CPV/BPV lines. Approved PRs and
-        POs pending approval do not consume budget; a PO is checked against the
-        remaining budget again when it is approved
-        (purchase.order._check_po_budget_on_approval).
+        Spent is pending-approval and approved Purchase Orders
+        (Pending Approval / Purchase Order / Done), approved Cash PRs, and
+        submitted, finance-approved or posted non-Cash-PR CPV/BPV lines.
+        Draft, RFQ Sent, Rejected, and Cancelled POs do not consume budget.
+        A PO is checked against the remaining budget when submitted for
+        approval and again on final approval (excluding its own pending
+        reservation) via purchase.order._check_po_budget_on_approval.
 
         When a date range is supplied, only documents inside that budget
         period consume that budget. When a budget is supplied, only documents
@@ -262,7 +264,7 @@ class AccountAnalyticAccount(models.Model):
 
         PurchaseOrderLine = self.env["purchase.order.line"].sudo()
         po_domain = [
-            ("order_id.state", "in", ["purchase", "done"]),
+            ("order_id.state", "in", ["pending", "purchase", "done"]),
         ]
         if budget:
             po_domain.append(("order_id.requisition_id.expense_bucket_id", "=", budget.id))
