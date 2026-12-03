@@ -229,3 +229,42 @@ class TestPurchaseRequisitionBudgetReservation(TransactionCase):
         purchased_quantities = requisition._get_purchased_requisition_line_quantities()
         self.assertEqual(purchased_quantities[first_line.id], 0.0)
         self.assertEqual(purchased_quantities[second_line.id], 10.0)
+
+    def test_multi_cost_center_pr_unlinked_po_line_not_double_counted(self):
+        requisition = self._create_requisition([
+            (0, 0, {
+                "description": self.product.id,
+                "cost_center_id": self.cost_center.id,
+                "quantity": 10.0,
+                "unit_price": 10.0,
+            }),
+            (0, 0, {
+                "description": self.product.id,
+                "cost_center_id": self.second_cost_center.id,
+                "quantity": 10.0,
+                "unit_price": 10.0,
+            }),
+        ])
+        po = self._create_po(
+            requisition,
+            self._po_line_vals(
+                quantity=5.0,
+                unit_price=10.0,
+                cost_center=self.cost_center,
+                requisition_line=False,
+                analytic=False,
+            ),
+        )
+        po.state = "purchase"
+
+        analytics = self.cost_center | self.second_cost_center
+        header_spent = analytics._get_po_budget_spent_map()
+        first_line_spent = self.cost_center._get_po_budget_spent_map()
+        second_line_spent = self.second_cost_center._get_po_budget_spent_map()
+
+        self.assertEqual(
+            sum(header_spent.values()),
+            first_line_spent[self.cost_center.id] + second_line_spent[self.second_cost_center.id],
+        )
+        self.assertEqual(first_line_spent[self.cost_center.id], 0.0)
+        self.assertEqual(second_line_spent[self.second_cost_center.id], 0.0)
