@@ -192,8 +192,10 @@ class HrAttendance(models.Model):
 
         scheduled_start_utc = scheduled_start.astimezone(pytz.UTC).replace(tzinfo=None)
         scheduled_end_utc = scheduled_end.astimezone(pytz.UTC).replace(tzinfo=None)
-        flex_start_utc = scheduled_start_utc - timedelta(hours=1)
-        flex_end_utc = scheduled_start_utc + timedelta(hours=1)
+        calendar = self._get_shortage_calendar()
+        relaxation_hours = 1.0 if getattr(calendar, "allow_one_hour_relaxation", True) else 0.0
+        flex_start_utc = scheduled_start_utc - timedelta(hours=relaxation_hours)
+        flex_end_utc = scheduled_start_utc + timedelta(hours=relaxation_hours)
         shift_duration = scheduled_end_utc - scheduled_start_utc
 
         earliest_check_in = fields.Datetime.to_datetime(min(attendances.mapped("check_in")))
@@ -252,24 +254,16 @@ class HrAttendance(models.Model):
             shortage_hours = rec._get_shortage_hours_for_shortage_date(shortage_date)
             if shortage_hours > 0:
                 rec.shortage_time = rec._format_shortage_time(shortage_hours)
-            is_late_checkin = rec._is_late_absent_local_datetime(
-                rec._attendance_local_datetime(rec.check_in)
-            )
-            if shortage_hours > 0 or is_late_checkin:
                 today_date = fields.Date.context_today(rec.with_context(tz=rec._get_shortage_timezone_name()))
                 rec.show_shortage_button = shortage_date == today_date or today_date == (shortage_date + relativedelta(days=1))
 
-    @api.depends("employee_id", "check_in", "check_out", "shortage_time")
+    @api.depends("employee_id", "check_out", "shortage_time")
     @api.depends_context("uid")
     def _compute_can_request_shortage(self):
         for rec in self:
-            is_late_checkin = bool(
-                rec.check_in
-                and rec._is_late_absent_local_datetime(rec._attendance_local_datetime(rec.check_in))
-            )
             rec.can_request_shortage = bool(
                 rec.check_out
-                and (rec.shortage_time or is_late_checkin)
+                and rec.shortage_time
                 and rec.sudo().employee_id.user_id == self.env.user
             )
 

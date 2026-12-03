@@ -230,7 +230,12 @@ class AttendanceReportWizard(models.TransientModel):
                 worked_hours = round(sum(day_attendance.mapped('worked_hours')), 2)
                 local_check_in = earliest_att._attendance_local_datetime(check_in) if check_in else False
 
-                if planned_hours > 0 and Attendance._is_late_absent_local_datetime(local_check_in):
+                if planned_hours > 0 and Attendance._is_late_absent_local_datetime(
+                    local_check_in, employee=employee, target_date=single_date
+                ):
+                    cutoff_str = Attendance._get_late_absent_cutoff_time(
+                        employee=employee, target_date=single_date
+                    ).strftime('%H:%M:%S')
                     total_absent_days += 1
                     result.append({
                         'date': format_date(self.env, single_date),
@@ -238,7 +243,7 @@ class AttendanceReportWizard(models.TransientModel):
                         'actual_hours': planned_hours,
                         'check_in': format_datetime(self.env, check_in),
                         'check_out': format_datetime(self.env, check_out) if check_out else '-',
-                        'worked_hours': 'Absent (Late Check-in after 09:00:00)',
+                        'worked_hours': f'Absent (Late Check-in after {cutoff_str})',
                         'late_hours': 0,
                         'difference': planned_hours,
                         'overtime': 0,

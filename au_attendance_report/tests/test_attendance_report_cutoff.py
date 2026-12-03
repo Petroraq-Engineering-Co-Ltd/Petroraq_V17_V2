@@ -98,3 +98,46 @@ class TestAttendanceReportCutoff(TransactionCase):
         rows, _summary = wizard._get_attendance_data(self.employee)
         self.assertTrue(rows[0]["absent"])
         self.assertTrue(rows[7]["absent"])
+
+    def test_report_cutoff_uses_employee_working_schedule(self):
+        late_calendar = self.env["resource.calendar"].create({
+            "name": "Late Shift 10:00 - 19:00",
+            "tz": "Asia/Riyadh",
+            "attendance_ids": [Command.clear()] + [
+                Command.create({
+                    "name": str(day),
+                    "dayofweek": str(day),
+                    "day_period": "morning",
+                    "hour_from": 10.0,
+                    "hour_to": 19.0,
+                })
+                for day in (6, 0, 1, 2, 3)
+            ],
+        })
+        self.employee.resource_calendar_id = late_calendar
+        Attendance = self.env["hr.attendance"].sudo().with_context(
+            attendance_policy_source="biometric",
+        )
+        for check_in in (
+            datetime(2026, 7, 12, 8, 0, 0),  # Sun 11:00:00 Riyadh -> present
+            datetime(2026, 7, 13, 8, 0, 1),  # Mon 11:00:01 Riyadh -> absent
+        ):
+            Attendance.create({
+                "employee_id": self.employee.id,
+                "check_in": check_in,
+                "check_out": check_in + timedelta(hours=9),
+            })
+        wizard = self.env["attendance.report.wizard"].create({
+            "year": "2026",
+            "month": "7",
+            "date_from": date(2026, 7, 12),
+            "date_to": date(2026, 7, 13),
+            "employee_ids": [Command.set(self.employee.ids)],
+            "show_leaves": False,
+        })
+        rows, summary = wizard._get_attendance_data(self.employee)
+        self.assertEqual(len(rows), 2)
+        self.assertFalse(rows[0]["absent"])
+        self.assertTrue(rows[1]["absent"])
+        self.assertEqual(rows[1]["worked_hours"], "Absent (Late Check-in after 11:00:00)")
+        self.assertEqual(summary["summary_absent_days"], 1)

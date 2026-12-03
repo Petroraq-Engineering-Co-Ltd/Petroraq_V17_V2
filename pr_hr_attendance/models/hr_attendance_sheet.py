@@ -98,6 +98,7 @@ class HrAttendanceSheet(models.Model):
         res = super().get_attendances()
         for att_sheet in self:
             att_sheet._apply_etm_saturday_policy()
+            relaxation = att_sheet.employee_id._get_attendance_relaxation_hours()
             for line in att_sheet.line_ids:
                 has_actual_attendance = (
                         line.ac_sign_in is not False
@@ -106,7 +107,9 @@ class HrAttendanceSheet(models.Model):
                 )
                 if has_actual_attendance:
                     if line.pl_sign_in != 0:
-                        if line.pl_sign_in + 1 >= line.ac_sign_in >= line.pl_sign_in - 1:
+                        flex_start = line.pl_sign_in - relaxation
+                        flex_end = line.pl_sign_in + relaxation
+                        if flex_end >= line.ac_sign_in >= flex_start:
                             line.late_in = 0
                             line.late_in_minutes = 0
                             # pl_sign_out_custom = line.ac_sign_in + 9
@@ -120,25 +123,12 @@ class HrAttendanceSheet(models.Model):
                                 line.act_overtime = line.ac_sign_out - pl_sign_out_custom
                                 line.overtime = line.ac_sign_out - pl_sign_out_custom
 
-                        # # Ramadan
-                        # if line.pl_sign_in >= line.ac_sign_in:
-                        #     line.late_in = 0
-                        #     line.late_in_minutes = 0
-                        #     if line.ac_sign_out < line.pl_sign_out:
-                        #         early_check_out = line.pl_sign_out - line.ac_sign_out
-                        #         line.early_check_out = early_check_out
-                        #         line.early_check_out_minutes = early_check_out * 60
-                        #     # Compute Overtime
-                        #     elif line.ac_sign_out > line.pl_sign_out and line.employee_id.add_overtime:
-                        #         line.act_overtime = line.ac_sign_out - line.pl_sign_out - 2
-                        #         line.overtime = line.ac_sign_out - line.pl_sign_out - 2
-                        # elif line.ac_sign_in > (line.pl_sign_in + 1):
-                        elif line.ac_sign_in > line.pl_sign_in + 1:
-                            line.late_in = line.ac_sign_in - (line.pl_sign_in + 1)
-                            line.late_in_minutes = (line.ac_sign_in - (line.pl_sign_in + 1)) * 60
+                        elif line.ac_sign_in > flex_end:
+                            line.late_in = line.ac_sign_in - flex_end
+                            line.late_in_minutes = (line.ac_sign_in - flex_end) * 60
 
                             # Early Checkout
-                            pl_sign_out_custom = line.pl_sign_out + 1
+                            pl_sign_out_custom = line.pl_sign_out + relaxation
                             if line.ac_sign_out < pl_sign_out_custom:
                                 early_check_out = pl_sign_out_custom - line.ac_sign_out
                                 line.early_check_out = early_check_out
@@ -150,11 +140,11 @@ class HrAttendanceSheet(models.Model):
 
 
                         #############
-                        elif line.ac_sign_in < line.pl_sign_in - 1:
+                        elif line.ac_sign_in < flex_start:
                             line.late_in = 0
                             line.late_in_minutes = 0
                             # pl_sign_out_custom = line.ac_sign_in + 9
-                            pl_sign_out_custom = line.pl_sign_out - 1
+                            pl_sign_out_custom = line.pl_sign_out - relaxation
                             if line.ac_sign_out < pl_sign_out_custom:
                                 early_check_out = pl_sign_out_custom - line.ac_sign_out
                                 line.early_check_out = early_check_out
@@ -422,17 +412,21 @@ class HrAttendanceSheet(models.Model):
         return earliest_by_date
 
     def _mark_late_checkins_as_absent(self):
-        """Mark attendance sheet lines as absent when check-in is strictly after 09:00:00."""
-        cutoff = 9.0
+        """Mark attendance sheet lines as absent when check-in exceeds schedule_start + relaxation."""
         Attendance = self.env["hr.attendance"]
         for sheet in self:
+            relaxation = sheet.employee_id._get_attendance_relaxation_hours()
             boundary_dates = {
                 line.date
                 for line in sheet.line_ids
                 if line.date
                 and line.status not in ("leave", "weekend")
                 and line.ac_sign_in
-                and math.isclose(line.ac_sign_in, cutoff, abs_tol=1e-6)
+                and math.isclose(
+                    line.ac_sign_in,
+                    (line.pl_sign_in + relaxation) if line.pl_sign_in else 9.0,
+                    abs_tol=1e-6,
+                )
             }
             earliest_by_date = sheet._get_earliest_local_checkins_by_date(boundary_dates)
             joining_date = sheet._get_joining_date()
@@ -451,12 +445,18 @@ class HrAttendanceSheet(models.Model):
                     continue
                 if line.status in ("leave", "weekend") or not line.ac_sign_in:
                     continue
+                cutoff = (line.pl_sign_in + relaxation) if line.pl_sign_in else 9.0
                 if line.ac_sign_in > cutoff and not math.isclose(line.ac_sign_in, cutoff, abs_tol=1e-6):
                     is_late_absent = True
                 elif math.isclose(line.ac_sign_in, cutoff, abs_tol=1e-6):
                     earliest_local = earliest_by_date.get(line.date)
                     is_late_absent = bool(
-                        earliest_local and Attendance._is_late_absent_local_datetime(earliest_local)
+                        earliest_local
+                        and Attendance._is_late_absent_local_datetime(
+                            earliest_local,
+                            employee=sheet.employee_id,
+                            target_date=line.date,
+                        )
                     )
                 else:
                     is_late_absent = False

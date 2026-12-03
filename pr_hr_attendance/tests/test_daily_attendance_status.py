@@ -485,3 +485,129 @@ class TestScheduledOffDay(TransactionCase):
             self.assertEqual(sheet.line_ids.status, "weekend")
             self.assertEqual(sheet.line_ids.overtime, 4.5)
             sheet.unlink()
+
+    def test_late_absent_cutoff_uses_employee_working_schedule(self):
+        late_calendar = self.env["resource.calendar"].create({
+            "name": "Late Shift 10:00 - 19:00",
+            "tz": "Asia/Riyadh",
+            "attendance_ids": [Command.clear()] + [
+                Command.create({
+                    "name": str(day),
+                    "dayofweek": str(day),
+                    "day_period": "morning",
+                    "hour_from": 10.0,
+                    "hour_to": 19.0,
+                })
+                for day in (6, 0, 1, 2, 3)
+            ],
+        })
+        self.employee.resource_calendar_id = late_calendar
+        # 11:00:00 Riyadh (08:00:00 UTC) is within 10:00 + 1h -> normal;
+        # 11:00:01 Riyadh (08:00:01 UTC) -> absent ("Check-in was after 11:00:00.")
+        ontime = self._punch(
+            self.employee,
+            datetime(2026, 9, 20, 8, 0, 0),
+            datetime(2026, 9, 20, 17, 0, 0),
+        )
+        late = self._punch(
+            self.employee,
+            datetime(2026, 9, 21, 8, 0, 1),
+            datetime(2026, 9, 21, 17, 0, 0),
+        )
+        self.assertEqual(ontime.attendance_day_status, "normal")
+        self.assertFalse(ontime.attendance_status_reason)
+        self.assertEqual(late.attendance_day_status, "absent")
+        self.assertEqual(late.attendance_status_reason, "Check-in was after 11:00:00.")
+
+        sheet = self.env["attendance.sheet"].create({
+            "employee_id": self.employee.id,
+            "company_id": self.employee.company_id.id,
+            "att_policy_id": self.policy.id,
+            "date_from": date(2026, 9, 20),
+            "date_to": date(2026, 9, 21),
+            "line_ids": [
+                Command.create({
+                    "date": date(2026, 9, 20),
+                    "pl_sign_in": 10.0,
+                    "pl_sign_out": 19.0,
+                    "ac_sign_in": 11.0,
+                    "ac_sign_out": 20.0,
+                    "status": "normal",
+                }),
+                Command.create({
+                    "date": date(2026, 9, 21),
+                    "pl_sign_in": 10.0,
+                    "pl_sign_out": 19.0,
+                    "ac_sign_in": 11.0,
+                    "ac_sign_out": 20.0,
+                    "status": "normal",
+                }),
+            ],
+        })
+        sheet._mark_late_checkins_as_absent()
+        statuses = {line.date: line.status for line in sheet.line_ids}
+        self.assertEqual(statuses[date(2026, 9, 20)], "normal")
+        self.assertEqual(statuses[date(2026, 9, 21)], "ab")
+
+    def test_disable_one_hour_relaxation_removes_flex_window(self):
+        strict_calendar = self.env["resource.calendar"].create({
+            "name": "Strict Shift 08:00 - 17:00",
+            "tz": "Asia/Riyadh",
+            "allow_one_hour_relaxation": False,
+            "attendance_ids": [Command.clear()] + [
+                Command.create({
+                    "name": str(day),
+                    "dayofweek": str(day),
+                    "day_period": "morning",
+                    "hour_from": 8.0,
+                    "hour_to": 17.0,
+                })
+                for day in (6, 0, 1, 2, 3)
+            ],
+        })
+        self.employee.resource_calendar_id = strict_calendar
+        # 08:00:00 Riyadh (05:00:00 UTC) -> normal; 08:00:01 Riyadh (05:00:01 UTC) -> absent
+        ontime = self._punch(
+            self.employee,
+            datetime(2026, 9, 22, 5, 0, 0),
+            datetime(2026, 9, 22, 14, 0, 0),
+        )
+        late = self._punch(
+            self.employee,
+            datetime(2026, 9, 23, 5, 0, 1),
+            datetime(2026, 9, 23, 14, 0, 0),
+        )
+        self.assertEqual(ontime.attendance_day_status, "normal")
+        self.assertEqual(late.attendance_day_status, "absent")
+        self.assertEqual(late.attendance_status_reason, "Check-in was after 08:00:00.")
+
+        sheet = self.env["attendance.sheet"].create({
+            "employee_id": self.employee.id,
+            "company_id": self.employee.company_id.id,
+            "att_policy_id": self.policy.id,
+            "date_from": date(2026, 9, 22),
+            "date_to": date(2026, 9, 23),
+            "line_ids": [
+                Command.create({
+                    "date": date(2026, 9, 22),
+                    "pl_sign_in": 8.0,
+                    "pl_sign_out": 17.0,
+                    "ac_sign_in": 8.0,
+                    "ac_sign_out": 17.0,
+                    "status": "normal",
+                }),
+                Command.create({
+                    "date": date(2026, 9, 23),
+                    "pl_sign_in": 8.0,
+                    "pl_sign_out": 17.0,
+                    "ac_sign_in": 8.25,
+                    "ac_sign_out": 17.25,
+                    "status": "normal",
+                }),
+            ],
+        })
+        sheet.calculate_att_data()
+        late_line = sheet.line_ids.filtered(lambda l: l.date == date(2026, 9, 23))
+        self.assertAlmostEqual(late_line.late_in, 0.25, places=2)
+        sheet._mark_late_checkins_as_absent()
+        self.assertEqual(late_line.status, "ab")

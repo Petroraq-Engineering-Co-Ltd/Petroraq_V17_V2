@@ -250,3 +250,42 @@ class TestAbsenteeCutoff(TransactionCase):
         self.assertEqual(period_by_emp[emp_under_6d.id], 1)
         self.assertEqual(period_by_emp[emp_under_5d.id], 1)
         self.assertEqual(period_by_emp[emp_non_etm.id], 1)
+
+    def test_absentee_cutoff_uses_employee_working_schedule(self):
+        Leave = self.env["hr.leave"]
+        Attendance = self.env["hr.attendance"].sudo().with_context(
+            attendance_policy_source="biometric",
+        )
+        late_calendar = self.env["resource.calendar"].create({
+            "name": "Late Shift 10:00 - 19:00",
+            "tz": "Asia/Riyadh",
+            "attendance_ids": [Command.clear()] + [
+                Command.create({
+                    "name": str(day),
+                    "dayofweek": str(day),
+                    "day_period": "morning",
+                    "hour_from": 10.0,
+                    "hour_to": 19.0,
+                })
+                for day in (6, 0, 1, 2, 3)
+            ],
+        })
+        self.employee.resource_calendar_id = late_calendar
+        # 10:30:00 Riyadh (07:30 UTC) is on-time for 10:00-19:00 (cutoff 11:00:00)
+        Attendance.create({
+            "employee_id": self.employee.id,
+            "check_in": datetime(2026, 7, 12, 7, 30, 0),
+            "check_out": datetime(2026, 7, 12, 16, 30, 0),
+        })
+        # 11:00:01 Riyadh (08:00:01 UTC) is late-absent ("Late check-in after 11:00:00")
+        Attendance.create({
+            "employee_id": self.employee.id,
+            "check_in": datetime(2026, 7, 13, 8, 0, 1),
+            "check_out": datetime(2026, 7, 13, 17, 0, 0),
+        })
+        rows = Leave._get_employee_absentee_day_rows(
+            self.employee, date(2026, 7, 12), date(2026, 7, 13),
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["date"], "2026-07-13")
+        self.assertEqual(rows[0]["reason"], "Late check-in after 11:00:00")
