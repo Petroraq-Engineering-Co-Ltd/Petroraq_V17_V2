@@ -268,3 +268,74 @@ class TestPurchaseRequisitionBudgetReservation(TransactionCase):
         )
         self.assertEqual(first_line_spent[self.cost_center.id], 0.0)
         self.assertEqual(second_line_spent[self.second_cost_center.id], 0.0)
+
+    def test_approved_cash_pr_counts_in_spent_and_voucher_does_not_double_count(self):
+        cpr = self.env["purchase.requisition"].create({
+            "name": "CPR-SPENT-TEST",
+            "pr_type": "cash",
+            "approval": "pending",
+            "line_ids": [(0, 0, {
+                "description": self.product.id,
+                "cost_center_id": self.cost_center.id,
+                "quantity": 2.0,
+                "unit_price": 50.0,
+            })],
+        })
+        self.assertEqual(self.cost_center._get_po_budget_spent_map()[self.cost_center.id], 0.0)
+
+        cpr.approval = "approved"
+        self.assertEqual(self.cost_center._get_po_budget_spent_map()[self.cost_center.id], 100.0)
+
+        if "pr.account.cash.payment" in self.env:
+            account = self.env["account.account"].search([("company_id", "=", self.env.company.id)], limit=1)
+            if account:
+                cpv = self.env["pr.account.cash.payment"].create({
+                    "purchase_requisition_id": cpr.id,
+                    "account_id": account.id,
+                    "state": "posted",
+                })
+                self.env["pr.account.cash.payment.line"].create({
+                    "cash_payment_id": cpv.id,
+                    "account_id": account.id,
+                    "description": "CPR test voucher",
+                    "amount": 90.0,
+                    "analytic_distribution": {str(self.cost_center.id): 100.0},
+                })
+                self.assertEqual(
+                    self.cost_center._get_po_budget_spent_map()[self.cost_center.id],
+                    100.0,
+                )
+
+    def test_cash_pr_voucher_budget_check_does_not_double_count_reserved_cpr(self):
+        cpr = self.env["purchase.requisition"].create({
+            "name": "CPR-RESERVE-CHECK-TEST",
+            "pr_type": "cash",
+            "approval": "approved",
+            "line_ids": [(0, 0, {
+                "description": self.product.id,
+                "cost_center_id": self.cost_center.id,
+                "quantity": 1.0,
+                "unit_price": 100.0,
+            })],
+        })
+        voucher_amounts = {
+            self.cost_center.id: {"cc": self.cost_center, "amount": 100.0},
+        }
+        overrun_amounts = {
+            self.cost_center.id: {"cc": self.cost_center, "amount": 101.0},
+        }
+        with patch.object(type(cpr), "_check_selected_budget_active", return_value=True):
+            with patch.object(
+                type(cpr),
+                "_get_selected_budget_remaining_by_cost_center",
+                return_value={self.cost_center.id: 0.0},
+            ):
+                cpr._check_amounts_against_selected_budget(
+                    voucher_amounts,
+                    reserved_by_cost_center=cpr._amount_by_cost_center(),
+                )
+                with self.assertRaises(UserError):
+                    cpr._check_amounts_against_selected_budget(
+                        overrun_amounts,
+                        reserved_by_cost_center=cpr._amount_by_cost_center(),
+                    )

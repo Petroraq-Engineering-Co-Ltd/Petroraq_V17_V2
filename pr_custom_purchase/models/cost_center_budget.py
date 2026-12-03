@@ -306,6 +306,34 @@ class AccountAnalyticAccount(models.Model):
             ):
                 spent_by_analytic[requisition_cost_centers.id] += amount
 
+        cpr_domain = [
+            ("pr_type", "=", "cash"),
+            ("approval", "=", "approved"),
+            ("line_ids.cost_center_id", "in", list(analytic_ids)),
+        ]
+        if budget:
+            cpr_domain.append(("expense_bucket_id", "=", budget.id))
+        approved_cprs = self.env["purchase.requisition"].sudo().search(cpr_domain)
+        for cpr in approved_cprs:
+            cpr_date = cpr.date_request or cpr.create_date
+            if not self._date_in_period(cpr_date, date_from, date_to):
+                continue
+            company = getattr(cpr, "company_id", False) or self.env.company
+            cpr_currency = getattr(cpr, "currency_id", False) or company.currency_id
+            company_currency = company.currency_id
+            for line in cpr.line_ids:
+                if not line.cost_center_id or line.cost_center_id.id not in spent_by_analytic:
+                    continue
+                amount = line.total_price or 0.0
+                if cpr_currency and company_currency and cpr_currency != company_currency:
+                    amount = cpr_currency._convert(
+                        amount,
+                        company_currency,
+                        company,
+                        cpr.date_request or fields.Date.context_today(cpr),
+                    )
+                spent_by_analytic[line.cost_center_id.id] += amount
+
         voucher_sources = [
             ("pr.account.cash.payment.line", "cash_payment_id"),
             ("pr.account.bank.payment.line", "bank_payment_id"),
@@ -334,6 +362,8 @@ class AccountAnalyticAccount(models.Model):
                 if not self._date_in_period(voucher_date, date_from, date_to):
                     continue
                 requisition = getattr(parent, "purchase_requisition_id", False)
+                if requisition and requisition.pr_type == "cash":
+                    continue
                 if requisition:
                     budget_cost_center = requisition._resolve_voucher_budget_cost_center(
                         line,
