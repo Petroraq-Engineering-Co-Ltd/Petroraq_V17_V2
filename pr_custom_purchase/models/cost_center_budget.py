@@ -299,10 +299,11 @@ class AccountAnalyticAccount(models.Model):
                 continue
 
             requisition = order.requisition_id
-            requisition_cost_centers = requisition.line_ids.mapped("cost_center_id").filtered(
-                lambda cc: cc.id in spent_by_analytic
-            )
-            if len(requisition_cost_centers) == 1:
+            requisition_cost_centers = requisition.line_ids.mapped("cost_center_id")
+            if (
+                len(requisition_cost_centers) == 1
+                and requisition_cost_centers.id in spent_by_analytic
+            ):
                 spent_by_analytic[requisition_cost_centers.id] += amount
 
         voucher_sources = [
