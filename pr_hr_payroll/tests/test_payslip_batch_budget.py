@@ -168,13 +168,17 @@ class TestPayslipBatchBudget(TransactionCase):
         expected_deduction = 1003.0  # 1000.0 GROSS + 3.00 bank charge (excluding VAT)
         self.assertAlmostEqual(batch.budget_deduction_amount, expected_deduction)
 
-        # Submit reserves in po_spent_amount without posting JE yet
+        # Submit reserves in po_spent_amount without posting JE yet (on both header and line)
         batch.action_submit_to_hr()
         budget.invalidate_recordset()
+        budget_line = budget.crossovered_budget_line[:1]
         self.assertEqual(batch.approval_state, "submitted")
         self.assertAlmostEqual(budget.po_spent_amount, expected_deduction)
         self.assertAlmostEqual(budget.budget_remaining_amount, 5000.0 - expected_deduction)
         self.assertAlmostEqual(budget.expensed_amount, 0.0)
+        self.assertAlmostEqual(budget_line.po_spent_amount, expected_deduction)
+        self.assertAlmostEqual(budget_line.budget_remaining_amount, 5000.0 - expected_deduction)
+        self.assertAlmostEqual(budget_line.budget_expensed_amount, 0.0)
 
         # Approve creates exactly one JE and updates expensed_amount once (no double counting)
         batch.action_hr_approve_batch()
@@ -184,7 +188,14 @@ class TestPayslipBatchBudget(TransactionCase):
         self.assertEqual(batch.salary_journal_entry_id.state, "posted")
         self.assertAlmostEqual(budget.po_spent_amount, expected_deduction)
         self.assertAlmostEqual(budget.budget_remaining_amount, 5000.0 - expected_deduction)
-        self.assertAlmostEqual(budget.expensed_amount, expected_deduction)
+        self.assertAlmostEqual(budget.expensed_amount, -expected_deduction)
+        self.assertAlmostEqual(budget_line.po_spent_amount, expected_deduction)
+        self.assertAlmostEqual(budget_line.budget_remaining_amount, 5000.0 - expected_deduction)
+        self.assertAlmostEqual(budget_line.budget_expensed_amount, -expected_deduction)
+        self.assertAlmostEqual(
+            budget._get_remaining_by_cost_center()[self.analytic_account.id],
+            5000.0 - expected_deduction,
+        )
         self.assertEqual(budget.payslip_batch_count, 1)
 
     def test_reject_releases_budget_reservation(self):

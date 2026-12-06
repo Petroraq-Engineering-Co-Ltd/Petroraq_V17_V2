@@ -37,13 +37,20 @@ class CrossoveredBudget(models.Model):
         "payslip_batch_ids.salary_journal_entry_id.state",
     )
     def _compute_po_budget_metrics(self):
-        super()._compute_po_budget_metrics()
-        for rec in self:
-            batch_spent, batch_expensed = rec._get_payslip_batch_budget_amounts()
-            if batch_spent or batch_expensed:
-                rec.po_spent_amount = (rec.po_spent_amount or 0.0) + batch_spent
-                rec.budget_remaining_amount = (rec.budget_amount_total or 0.0) - rec.po_spent_amount
-                rec.expensed_amount = (rec.expensed_amount or 0.0) + batch_expensed
+        return super()._compute_po_budget_metrics()
+
+
+class CrossoveredBudgetLines(models.Model):
+    _inherit = "crossovered.budget.lines"
+
+    @api.depends(
+        "crossovered_budget_id.payslip_batch_ids.budget_deduction_amount",
+        "crossovered_budget_id.payslip_batch_ids.approval_state",
+        "crossovered_budget_id.payslip_batch_ids.state",
+        "crossovered_budget_id.payslip_batch_ids.salary_journal_entry_id.state",
+    )
+    def _compute_po_budget_line_metrics(self):
+        return super()._compute_po_budget_line_metrics()
 
     def action_view_budget_payslip_batches(self):
         self.ensure_one()

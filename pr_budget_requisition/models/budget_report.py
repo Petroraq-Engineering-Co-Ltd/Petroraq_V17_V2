@@ -182,10 +182,20 @@ class PrBudgetReportWizard(models.TransientModel):
                 else:
                     bank_spent += spent
 
+        payroll_spent = 0.0
+        if hasattr(analytic, "_get_payroll_batch_budget_map"):
+            payroll_spent = analytic._get_payroll_batch_budget_map(
+                date_from=date_from,
+                date_to=date_to,
+                budget=budget,
+                expensed_only=False,
+            ).get(analytic.id, 0.0)
+
         return {
             "po_spent": po_spent,
             "cash_spent": cash_spent,
             "bank_spent": bank_spent,
+            "payroll_spent": payroll_spent,
             "po_count": len(po_ids),
             "cash_voucher_count": len(cash_ids),
             "bank_voucher_count": len(bank_ids),
@@ -229,6 +239,7 @@ class PrBudgetReportWizard(models.TransientModel):
                     breakdown["po_spent"]
                     + breakdown["cash_spent"]
                     + breakdown["bank_spent"]
+                    + breakdown.get("payroll_spent", 0.0)
                 )
                 planned_amount = budget_line.planned_amount or 0.0
                 remaining_amount = planned_amount - spent_amount
