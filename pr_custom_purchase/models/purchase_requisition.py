@@ -1136,20 +1136,33 @@ class PurchaseRequisition(models.Model):
             "target": "current",
         }
 
-    def _check_amounts_against_selected_budget(self, amount_by_cost_center, exception_cls=UserError):
+    def _check_amounts_against_selected_budget(
+        self,
+        amount_by_cost_center,
+        exception_cls=UserError,
+        reserved_by_cost_center=None,
+    ):
         self.ensure_one()
         self._check_selected_budget_active()
         remaining_by_cost_center = self._get_selected_budget_remaining_by_cost_center()
+        reserved_by_cost_center = reserved_by_cost_center or {}
         for item in amount_by_cost_center.values():
             cc = item["cc"]
             amount = item["amount"]
+            reserved_entry = reserved_by_cost_center.get(cc.id, 0.0)
+            reserved = (
+                reserved_entry.get("amount", 0.0)
+                if isinstance(reserved_entry, dict)
+                else (reserved_entry or 0.0)
+            )
+            required = max(0.0, amount - reserved)
             remaining = remaining_by_cost_center.get(cc.id, cc.budget_left)
             if float_compare(
-                remaining, amount, precision_rounding=self._budget_currency_rounding(cc)
+                remaining, required, precision_rounding=self._budget_currency_rounding(cc)
             ) < 0:
                 raise exception_cls(
                     _("Insufficient budget for cost center %s. Remaining: %s, Required: %s")
-                    % (cc.display_name, remaining, amount)
+                    % (cc.display_name, remaining, required)
                 )
 
     def _resolve_voucher_budget_cost_center(self, voucher_line, raise_if_missing=True):
@@ -1901,7 +1914,11 @@ class PurchaseRequisition(models.Model):
                 amount = item["amount"]
                 if amount <= 0.0:
                     raise UserError(_("Cash PR lines must have a positive amount."))
-            pr._check_amounts_against_selected_budget(amount_by_cost_center)
+            reserved = amount_by_cost_center if (pr.pr_type == "cash" and pr.approval == "approved") else None
+            pr._check_amounts_against_selected_budget(
+                amount_by_cost_center,
+                reserved_by_cost_center=reserved,
+            )
 
     def _get_cash_pr_expense_account(self, line):
         self.ensure_one()
@@ -2927,7 +2944,12 @@ class AccountCashPayment(models.Model):
             for item in amount_by_cost_center.values():
                 if item["amount"] <= 0.0:
                     raise UserError(_("Cash PR voucher lines must have a positive amount."))
-            voucher.purchase_requisition_id._check_amounts_against_selected_budget(amount_by_cost_center)
+            pr = voucher.purchase_requisition_id
+            reserved = pr._amount_by_cost_center() if (pr.pr_type == "cash" and pr.approval == "approved") else None
+            pr._check_amounts_against_selected_budget(
+                amount_by_cost_center,
+                reserved_by_cost_center=reserved,
+            )
 
     def action_submit(self):
         self._check_purchase_requisition_voucher_budget("cash_payment_line_ids")
@@ -2963,7 +2985,12 @@ class AccountBankPayment(models.Model):
             for item in amount_by_cost_center.values():
                 if item["amount"] <= 0.0:
                     raise UserError(_("Cash PR voucher lines must have a positive amount."))
-            voucher.purchase_requisition_id._check_amounts_against_selected_budget(amount_by_cost_center)
+            pr = voucher.purchase_requisition_id
+            reserved = pr._amount_by_cost_center() if (pr.pr_type == "cash" and pr.approval == "approved") else None
+            pr._check_amounts_against_selected_budget(
+                amount_by_cost_center,
+                reserved_by_cost_center=reserved,
+            )
 
     def action_submit(self):
         self._check_purchase_requisition_voucher_budget("bank_payment_line_ids")

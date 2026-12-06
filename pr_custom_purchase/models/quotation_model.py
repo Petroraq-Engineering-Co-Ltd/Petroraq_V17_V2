@@ -740,18 +740,21 @@ class PurchaseOrder(models.Model):
         return amount_by_cost_center
 
     def _check_po_budget_on_approval(self):
-        """Block the final approval of a PO when its amount is more than the
-        remaining budget (planned minus approved POs and vouchers) of the
-        budget selected on its PR. The PO itself is still pending here, so it
-        is not part of Spent yet."""
+        """Block PO submission or final approval when its amount exceeds the
+        remaining budget of the budget selected on its PR. A PO already in
+        'pending' state is already included in Spent, so its own amount is
+        subtracted from the required delta to avoid double-counting."""
         for order in self:
             requisition = order.requisition_id.sudo()
             if not requisition or not requisition.expense_bucket_id or requisition.pr_type == "budgetary":
                 continue
             amount_by_cost_center = order.sudo()._get_po_amount_by_budget_cost_center()
             if amount_by_cost_center:
+                reserved = amount_by_cost_center if order.state == "pending" else None
                 requisition._check_amounts_against_selected_budget(
-                    amount_by_cost_center, exception_cls=ValidationError,
+                    amount_by_cost_center,
+                    exception_cls=ValidationError,
+                    reserved_by_cost_center=reserved,
                 )
 
     def _submit_for_po_approval(self):
@@ -773,6 +776,7 @@ class PurchaseOrder(models.Model):
                     "Use an explicit 0%% or Exempt tax where VAT does not apply. Missing on: %s"
                 ) % ", ".join(missing_tax_lines.mapped("name")))
             # order._validate_requisition_demand_and_budget()
+            order._check_po_budget_on_approval()
             order.write({
                 "state": "pending",
                 "pe_approved": False,
