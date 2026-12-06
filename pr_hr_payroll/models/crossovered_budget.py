@@ -39,6 +39,14 @@ class CrossoveredBudget(models.Model):
     def _compute_po_budget_metrics(self):
         return super()._compute_po_budget_metrics()
 
+    def action_view_budget_payslip_batches(self):
+        self.ensure_one()
+        return self._budget_action_for_records(
+            _("Payslip Batches"),
+            "hr.payslip.run",
+            self.payslip_batch_ids,
+        )
+
 
 class CrossoveredBudgetLines(models.Model):
     _inherit = "crossovered.budget.lines"
@@ -51,11 +59,3 @@ class CrossoveredBudgetLines(models.Model):
     )
     def _compute_po_budget_line_metrics(self):
         return super()._compute_po_budget_line_metrics()
-
-    def action_view_budget_payslip_batches(self):
-        self.ensure_one()
-        return self._budget_action_for_records(
-            _("Payslip Batches"),
-            "hr.payslip.run",
-            self.payslip_batch_ids,
-        )
