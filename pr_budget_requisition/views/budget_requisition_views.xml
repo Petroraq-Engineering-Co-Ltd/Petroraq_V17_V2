@@ -48,6 +48,9 @@
                 <filter name="to_approve" string="To Approve"
                         domain="[('state', 'in', ['department_approval', 'accounts_approval', 'md_approval'])]"/>
                 <separator/>
+                <filter name="latest_revisions" string="Latest Revisions"
+                        domain="[('is_latest_revision', '=', True)]"/>
+                <separator/>
                 <filter name="original_budgets" string="Original Budgets"
                         domain="[('revision_number', '=', 0), ('revision_of_id', '=', False)]"/>
                 <filter name="budget_revisions" string="Revised Budgets"
@@ -133,6 +136,8 @@
                     <group>
                         <group>
                             <field name="revision_of_id" invisible="1"/>
+                            <field name="is_revision" invisible="1"/>
+                            <field name="allowed_revision_cost_center_ids" invisible="1"/>
                             <field name="name" readonly="1"/>
                             <field name="request_date" readonly="state != 'draft'"/>
                             <field name="requested_by_id" readonly="1"/>
@@ -170,7 +175,9 @@
                                     <field name="product_id" optional="hide"
                                            options="{'no_create_edit': True, 'no_quick_create': True}"/>
                                     <field name="item_name"/>
-                                    <field name="cost_center_id"/>
+                                    <field name="cost_center_id"
+                                           readonly="parent.is_revision and id"
+                                           domain="parent.is_revision and [('id', 'in', parent.allowed_revision_cost_center_ids)] or []"/>
                                     <field name="budget_code" column_invisible="1"/>
                                     <field name="current_budget" readonly="1"/>
                                     <field name="budget_spent" readonly="1"/>
@@ -230,7 +237,7 @@
             ('revision_of_id.department_manager_user_id', '=', uid)
             ]
         </field>
-        <field name="context">{}</field>
+        <field name="context">{'search_default_latest_revisions': 1}</field>
     </record>
 
     <record id="action_pr_budget_requisition_all" model="ir.actions.act_window">
@@ -238,7 +245,7 @@
         <field name="res_model">pr.budget.requisition</field>
         <field name="view_mode">tree,form</field>
         <field name="search_view_id" ref="view_pr_budget_requisition_search"/>
-        <field name="context">{}</field>
+        <field name="context">{'search_default_latest_revisions': 1}</field>
     </record>
 
     <record id="action_pr_budget_requisition_department_approvals" model="ir.actions.act_window">

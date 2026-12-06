@@ -16,6 +16,10 @@ class TestBudgetRequisitionRevision(TransactionCase):
             "name": "OPEX Revision Test Cost Center",
             "plan_id": cls.analytic_plan.id,
         })
+        cls.other_cost_center = cls.env["account.analytic.account"].create({
+            "name": "OPEX Revision Other Cost Center",
+            "plan_id": cls.analytic_plan.id,
+        })
         cls.admin_user = cls.env["res.users"].create({
             "name": "OPEX Revision Test Admin",
             "login": "opex_rev_test_admin",
@@ -59,10 +63,14 @@ class TestBudgetRequisitionRevision(TransactionCase):
         budget = orig.generated_budget_id
         self.assertTrue(budget)
         self.assertEqual(orig.state, "approved")
+        self.assertTrue(orig.is_latest_revision)
         self.assertFalse(budget.pr_under_revision)
 
         action = orig.action_request_revision()
         r1 = self.env["pr.budget.requisition"].with_user(self.admin_user).browse(action["res_id"])
+        orig.invalidate_recordset()
+        self.assertTrue(r1.is_latest_revision)
+        self.assertFalse(orig.is_latest_revision)
 
         # Old approved record is preserved untouched
         self.assertNotEqual(r1.id, orig.id)
@@ -126,7 +134,38 @@ class TestBudgetRequisitionRevision(TransactionCase):
         r2.write({"period_date_to": date(2099, 8, 31)})
         self.assertEqual(r2.period_date_to, date(2099, 8, 31))
 
+        # Cost center cannot be changed on existing lines or added with a non-original cost center
+        self.assertEqual(r2.allowed_revision_cost_center_ids, self.cost_center)
+        with self.assertRaises(UserError):
+            r2.line_ids.write({"cost_center_id": self.other_cost_center.id})
+        with self.assertRaises(UserError):
+            r2.write({
+                "line_ids": [(0, 0, {
+                    "item_name": "Invalid CC Item",
+                    "cost_center_id": self.other_cost_center.id,
+                    "requested_amount": 100.0,
+                })],
+            })
+        r2.write({
+            "line_ids": [(0, 0, {
+                "item_name": "Valid Original CC Item",
+                "cost_center_id": self.cost_center.id,
+                "requested_amount": 100.0,
+            })],
+        })
+        self.assertTrue(r2.is_latest_revision)
+        self.assertFalse(r1.is_latest_revision)
+
+        # Rejecting R2 hides it from latest revisions and falls back to R1
+        r2._set_rejected("Not needed")
+        r1.invalidate_recordset()
+        r2.invalidate_recordset()
+        self.assertFalse(r2.is_latest_revision)
+        self.assertTrue(r1.is_latest_revision)
+
         r2.unlink()
+        r1.invalidate_recordset()
+        self.assertTrue(r1.is_latest_revision)
         budget.invalidate_recordset()
         self.assertTrue(budget.exists())
         self.assertFalse(budget.pr_under_revision)
