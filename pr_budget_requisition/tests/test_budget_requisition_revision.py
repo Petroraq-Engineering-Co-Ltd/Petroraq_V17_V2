@@ -63,10 +63,14 @@ class TestBudgetRequisitionRevision(TransactionCase):
         budget = orig.generated_budget_id
         self.assertTrue(budget)
         self.assertEqual(orig.state, "approved")
+        self.assertTrue(orig.is_latest_revision)
         self.assertFalse(budget.pr_under_revision)
 
         action = orig.action_request_revision()
         r1 = self.env["pr.budget.requisition"].with_user(self.admin_user).browse(action["res_id"])
+        orig.invalidate_recordset()
+        self.assertTrue(r1.is_latest_revision)
+        self.assertFalse(orig.is_latest_revision)
 
         # Old approved record is preserved untouched
         self.assertNotEqual(r1.id, orig.id)
@@ -149,8 +153,19 @@ class TestBudgetRequisitionRevision(TransactionCase):
                 "requested_amount": 100.0,
             })],
         })
+        self.assertTrue(r2.is_latest_revision)
+        self.assertFalse(r1.is_latest_revision)
+
+        # Rejecting R2 hides it from latest revisions and falls back to R1
+        r2._set_rejected("Not needed")
+        r1.invalidate_recordset()
+        r2.invalidate_recordset()
+        self.assertFalse(r2.is_latest_revision)
+        self.assertTrue(r1.is_latest_revision)
 
         r2.unlink()
+        r1.invalidate_recordset()
+        self.assertTrue(r1.is_latest_revision)
         budget.invalidate_recordset()
         self.assertTrue(budget.exists())
         self.assertFalse(budget.pr_under_revision)

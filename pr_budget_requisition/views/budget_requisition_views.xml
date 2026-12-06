@@ -48,6 +48,9 @@
                 <filter name="to_approve" string="To Approve"
                         domain="[('state', 'in', ['department_approval', 'accounts_approval', 'md_approval'])]"/>
                 <separator/>
+                <filter name="latest_revisions" string="Latest Revisions"
+                        domain="[('is_latest_revision', '=', True)]"/>
+                <separator/>
                 <filter name="original_budgets" string="Original Budgets"
                         domain="[('revision_number', '=', 0), ('revision_of_id', '=', False)]"/>
                 <filter name="budget_revisions" string="Revised Budgets"
@@ -234,7 +237,7 @@
             ('revision_of_id.department_manager_user_id', '=', uid)
             ]
         </field>
-        <field name="context">{}</field>
+        <field name="context">{'search_default_latest_revisions': 1}</field>
     </record>
 
     <record id="action_pr_budget_requisition_all" model="ir.actions.act_window">
@@ -242,7 +245,7 @@
         <field name="res_model">pr.budget.requisition</field>
         <field name="view_mode">tree,form</field>
         <field name="search_view_id" ref="view_pr_budget_requisition_search"/>
-        <field name="context">{}</field>
+        <field name="context">{'search_default_latest_revisions': 1}</field>
     </record>
 
     <record id="action_pr_budget_requisition_department_approvals" model="ir.actions.act_window">

@@ -163,6 +163,12 @@ class PrBudgetRequisition(models.Model):
     revision_count = fields.Integer(string="Revisions", compute="_compute_revision_count")
     revision_number = fields.Integer(string="Revision No.", readonly=True, copy=False)
     is_revision = fields.Boolean(string="Revision", compute="_compute_is_revision", store=True)
+    is_latest_revision = fields.Boolean(
+        string="Latest Revision",
+        compute="_compute_is_latest_revision",
+        store=True,
+        default=True,
+    )
     allowed_revision_cost_center_ids = fields.Many2many(
         "account.analytic.account",
         string="Allowed Revision Cost Centers",
@@ -219,6 +225,29 @@ class PrBudgetRequisition(models.Model):
     def _compute_is_revision(self):
         for rec in self:
             rec.is_revision = bool(rec.revision_of_id or rec.revision_number)
+
+    @api.depends(
+        "state",
+        "revision_of_id",
+        "revision_number",
+        "revision_ids.state",
+        "revision_ids.revision_number",
+        "revision_of_id.state",
+        "revision_of_id.revision_ids.state",
+        "revision_of_id.revision_ids.revision_number",
+    )
+    def _compute_is_latest_revision(self):
+        for rec in self:
+            root = rec._get_revision_root()
+            chain = (root | root.revision_ids).sudo()
+            active_candidates = chain.filtered(lambda r: r.state != "rejected")
+            candidates = active_candidates or chain
+            latest = max(
+                candidates,
+                key=lambda r: (r.revision_number or 0, r.id or 0),
+                default=rec,
+            )
+            rec.is_latest_revision = (rec.id == latest.id)
 
     @api.depends(
         "revision_of_id",
@@ -422,12 +451,18 @@ class PrBudgetRequisition(models.Model):
         return super().write(vals)
 
     def unlink(self):
+        roots_to_refresh = self.env["pr.budget.requisition"]
         for rec in self:
             if rec.state not in ("draft", "rejected"):
                 raise UserError(_("Only draft or rejected budget requisitions can be deleted."))
             if rec.generated_budget_id and not rec.revision_of_id:
                 raise UserError(_("This requisition already generated a backend budget and cannot be deleted."))
-        return super().unlink()
+            if rec.revision_of_id:
+                roots_to_refresh |= rec._get_revision_root()
+        res = super().unlink()
+        if roots_to_refresh:
+            (roots_to_refresh | roots_to_refresh.mapped("revision_ids")).sudo()._compute_is_latest_revision()
+        return res
 
     @api.constrains("period_date_from", "period_date_to")
     def _check_period_dates(self):
