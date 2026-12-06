@@ -133,6 +133,8 @@
                     <group>
                         <group>
                             <field name="revision_of_id" invisible="1"/>
+                            <field name="is_revision" invisible="1"/>
+                            <field name="allowed_revision_cost_center_ids" invisible="1"/>
                             <field name="name" readonly="1"/>
                             <field name="request_date" readonly="state != 'draft'"/>
                             <field name="requested_by_id" readonly="1"/>
@@ -170,7 +172,9 @@
                                     <field name="product_id" optional="hide"
                                            options="{'no_create_edit': True, 'no_quick_create': True}"/>
                                     <field name="item_name"/>
-                                    <field name="cost_center_id"/>
+                                    <field name="cost_center_id"
+                                           readonly="parent.is_revision and id"
+                                           domain="parent.is_revision and [('id', 'in', parent.allowed_revision_cost_center_ids)] or []"/>
                                     <field name="budget_code" column_invisible="1"/>
                                     <field name="current_budget" readonly="1"/>
                                     <field name="budget_spent" readonly="1"/>

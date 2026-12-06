@@ -163,6 +163,11 @@ class PrBudgetRequisition(models.Model):
     revision_count = fields.Integer(string="Revisions", compute="_compute_revision_count")
     revision_number = fields.Integer(string="Revision No.", readonly=True, copy=False)
     is_revision = fields.Boolean(string="Revision", compute="_compute_is_revision", store=True)
+    allowed_revision_cost_center_ids = fields.Many2many(
+        "account.analytic.account",
+        string="Allowed Revision Cost Centers",
+        compute="_compute_allowed_revision_cost_center_ids",
+    )
     budget_version_label = fields.Char(string="Budget Version", compute="_compute_budget_version_label")
 
     can_department_approve = fields.Boolean(compute="_compute_role_flags")
@@ -190,6 +195,15 @@ class PrBudgetRequisition(models.Model):
     @api.model
     def _default_period_date_to(self):
         return self._default_period_date_from() + relativedelta(months=6, days=-1)
+
+    @api.depends("is_revision", "revision_of_id", "revision_of_id.line_ids.cost_center_id")
+    def _compute_allowed_revision_cost_center_ids(self):
+        for rec in self:
+            if rec.is_revision:
+                root = rec._get_revision_root()
+                rec.allowed_revision_cost_center_ids = root.line_ids.mapped("cost_center_id")
+            else:
+                rec.allowed_revision_cost_center_ids = False
 
     @api.depends("line_ids.requested_amount")
     def _compute_total_requested_amount(self):
@@ -1053,6 +1067,13 @@ class PrBudgetRequisitionLine(models.Model):
             if line.quantity and line.unit_price:
                 line.requested_amount = line.quantity * line.unit_price
 
+    def _check_revision_cost_center(self, requisition, cost_center_id):
+        if not requisition or not requisition.is_revision or not cost_center_id:
+            return
+        allowed_ids = requisition._get_revision_root().line_ids.mapped("cost_center_id").ids
+        if allowed_ids and cost_center_id not in allowed_ids:
+            raise UserError(_("Budget revisions can only use the cost center(s) from the original requisition."))
+
     def write(self, vals):
         if {
             "product_id",
@@ -1067,14 +1088,21 @@ class PrBudgetRequisitionLine(models.Model):
             for rec in self:
                 if rec.requisition_id.state != "draft":
                     raise UserError(_("Submitted budget requisition lines cannot be edited."))
+        if "cost_center_id" in vals:
+            for rec in self:
+                if rec.requisition_id.is_revision and vals["cost_center_id"] != rec.cost_center_id.id:
+                    raise UserError(_("You cannot change the Cost Center on an existing budget revision line."))
+                self._check_revision_cost_center(rec.requisition_id, vals["cost_center_id"])
         return super().write(vals)
 
     @api.model_create_multi
     def create(self, vals_list):
+        Requisition = self.env["pr.budget.requisition"]
         for vals in vals_list:
-            requisition = self.env["pr.budget.requisition"].browse(vals.get("requisition_id"))
+            requisition = Requisition.browse(vals.get("requisition_id"))
             if requisition and requisition.state != "draft":
                 raise UserError(_("Submitted budget requisition lines cannot be edited."))
+            self._check_revision_cost_center(requisition, vals.get("cost_center_id"))
         return super().create(vals_list)
 
     def unlink(self):

@@ -16,6 +16,10 @@ class TestBudgetRequisitionRevision(TransactionCase):
             "name": "OPEX Revision Test Cost Center",
             "plan_id": cls.analytic_plan.id,
         })
+        cls.other_cost_center = cls.env["account.analytic.account"].create({
+            "name": "OPEX Revision Other Cost Center",
+            "plan_id": cls.analytic_plan.id,
+        })
         cls.admin_user = cls.env["res.users"].create({
             "name": "OPEX Revision Test Admin",
             "login": "opex_rev_test_admin",
@@ -125,6 +129,26 @@ class TestBudgetRequisitionRevision(TransactionCase):
         # Shortening Budget End Date on draft revision is also allowed when >= period_date_from
         r2.write({"period_date_to": date(2099, 8, 31)})
         self.assertEqual(r2.period_date_to, date(2099, 8, 31))
+
+        # Cost center cannot be changed on existing lines or added with a non-original cost center
+        self.assertEqual(r2.allowed_revision_cost_center_ids, self.cost_center)
+        with self.assertRaises(UserError):
+            r2.line_ids.write({"cost_center_id": self.other_cost_center.id})
+        with self.assertRaises(UserError):
+            r2.write({
+                "line_ids": [(0, 0, {
+                    "item_name": "Invalid CC Item",
+                    "cost_center_id": self.other_cost_center.id,
+                    "requested_amount": 100.0,
+                })],
+            })
+        r2.write({
+            "line_ids": [(0, 0, {
+                "item_name": "Valid Original CC Item",
+                "cost_center_id": self.cost_center.id,
+                "requested_amount": 100.0,
+            })],
+        })
 
         r2.unlink()
         budget.invalidate_recordset()
