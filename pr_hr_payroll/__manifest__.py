@@ -18,7 +18,7 @@
     'category': 'Human Resources/Payroll',
     'version': '17.0.1.3.8',
     # any module necessary for this one to work correctly
-    'depends': ['pr_hr_contract', 'pr_account', 'gs_hr_attendance_sheet'],
+    'depends': ['pr_hr_contract', 'pr_account', 'gs_hr_attendance_sheet', 'pr_custom_purchase'],
 
     # always loaded
     'data': [
@@ -31,6 +31,7 @@
         'views/hr_salary_attachment.xml',
         'views/bank_payment.xml',
         'views/hr_payslip_run.xml',
+        'views/crossovered_budget.xml',
         'views/hr_payslip.xml',
         'views/joining_arrears_views.xml',
         'wizards/hr_salary_attachment_pay_wizard.xml',
