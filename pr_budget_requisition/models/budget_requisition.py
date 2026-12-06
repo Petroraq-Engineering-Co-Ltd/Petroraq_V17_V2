@@ -46,13 +46,6 @@ class PrBudgetRequisition(models.Model):
         store=True,
         readonly=True,
     )
-    budget_period_months = fields.Selection(
-        [("3", "3 Months"), ("6", "6 Months"), ("12", "12 Months")],
-        string="Budget Period",
-        default="6",
-        required=True,
-        tracking=True,
-    )
     period_date_from = fields.Date(
         string="Budget Start Date",
         default=lambda self: self._default_period_date_from(),
@@ -196,18 +189,7 @@ class PrBudgetRequisition(models.Model):
 
     @api.model
     def _default_period_date_to(self):
-        return self._get_period_date_to(self._default_period_date_from(), "6")
-
-    @api.model
-    def _get_period_date_to(self, date_from, months):
-        if not date_from or not months:
-            return False
-        return fields.Date.to_date(date_from) + relativedelta(months=int(months), days=-1)
-
-    @api.onchange("period_date_from", "budget_period_months")
-    def _onchange_budget_period(self):
-        for rec in self:
-            rec.period_date_to = rec._get_period_date_to(rec.period_date_from, rec.budget_period_months)
+        return self._default_period_date_from() + relativedelta(months=6, days=-1)
 
     @api.depends("line_ids.requested_amount")
     def _compute_total_requested_amount(self):
@@ -224,11 +206,23 @@ class PrBudgetRequisition(models.Model):
         for rec in self:
             rec.is_revision = bool(rec.revision_of_id or rec.revision_number)
 
-    @api.depends("revision_of_id", "revision_number", "revision_count")
+    @api.depends(
+        "revision_of_id",
+        "revision_number",
+        "revision_count",
+        "state",
+        "revision_ids.state",
+        "revision_of_id.revision_ids.state",
+    )
     def _compute_budget_version_label(self):
         for rec in self:
+            root = rec._get_revision_root()
+            latest_approved = root._get_latest_revision_source()
             if rec.revision_number:
-                rec.budget_version_label = _("Revised Budget R%s") % (rec.revision_number or 1)
+                if rec.state == "approved" and latest_approved != rec:
+                    rec.budget_version_label = _("R%s - Revised") % rec.revision_number
+                else:
+                    rec.budget_version_label = _("Revised Budget R%s") % rec.revision_number
             elif rec.revision_of_id:
                 rec.budget_version_label = _("Revised Budget")
             elif rec.revision_count:
@@ -283,7 +277,15 @@ class PrBudgetRequisition(models.Model):
             rec.total_remaining_amount = sum(metric["remaining"] for metric in metrics.values())
 
     @api.depends_context("uid")
-    @api.depends("state", "requested_by_id", "department_manager_user_id", "generated_budget_id")
+    @api.depends(
+        "state",
+        "requested_by_id",
+        "department_manager_user_id",
+        "generated_budget_id",
+        "revision_of_id",
+        "revision_ids.state",
+        "revision_ids.revision_number",
+    )
     def _compute_role_flags(self):
         user = self.env.user
         is_accounts = (
@@ -323,6 +325,7 @@ class PrBudgetRequisition(models.Model):
         return (
             self.state == "approved"
             and bool(self.generated_budget_id)
+            and self == self._get_latest_revision_source()
             and (
                 self.requested_by_id == user
                 or self.department_manager_user_id == user
@@ -370,17 +373,15 @@ class PrBudgetRequisition(models.Model):
         for vals in vals_list:
             if vals.get("name", "New") == "New":
                 vals["name"] = self._next_requisition_name(vals.get("period_date_from"))
-            period_date_from = vals.get("period_date_from") or self._default_period_date_from()
-            period_months = vals.get("budget_period_months") or "6"
-            vals["period_date_to"] = self._get_period_date_to(period_date_from, period_months)
+            if not vals.get("period_date_to"):
+                period_date_from = vals.get("period_date_from") or self._default_period_date_from()
+                vals["period_date_to"] = period_date_from + relativedelta(months=6, days=-1)
         return super().create(vals_list)
 
     def write(self, vals):
         revision_identity_fields = {
             "department_id",
-            "budget_period_months",
             "period_date_from",
-            "period_date_to",
             "expense_type",
             "scope",
         }
@@ -388,12 +389,12 @@ class PrBudgetRequisition(models.Model):
             for rec in self:
                 if rec.generated_budget_id:
                     raise UserError(
-                        _("Budget revisions keep the original department, period, and Opex/Capex type. "
-                          "Edit the budget lines only, or create a new budget for a different period/type.")
+                        _("Budget revisions keep the original department, start date, and Opex/Capex type. "
+                          "Edit the budget end date or budget lines, or create a new budget for a different department/type.")
                     )
         protected_fields = {
+            "request_date",
             "department_id",
-            "budget_period_months",
             "period_date_from",
             "period_date_to",
             "expense_type",
@@ -404,17 +405,13 @@ class PrBudgetRequisition(models.Model):
             for rec in self:
                 if rec.state != "draft":
                     raise UserError(_("Submitted budget requisitions cannot be edited. Reject and reset it first."))
-        if len(self) == 1 and ("period_date_from" in vals or "budget_period_months" in vals):
-            date_from = vals.get("period_date_from") or self.period_date_from
-            months = vals.get("budget_period_months") or self.budget_period_months
-            vals["period_date_to"] = self._get_period_date_to(date_from, months)
         return super().write(vals)
 
     def unlink(self):
         for rec in self:
             if rec.state not in ("draft", "rejected"):
                 raise UserError(_("Only draft or rejected budget requisitions can be deleted."))
-            if rec.generated_budget_id:
+            if rec.generated_budget_id and not rec.revision_of_id:
                 raise UserError(_("This requisition already generated a backend budget and cannot be deleted."))
         return super().unlink()
 
@@ -762,7 +759,10 @@ class PrBudgetRequisition(models.Model):
     def action_open_revisions(self):
         self.ensure_one()
         root = self._get_revision_root()
-        revisions = self.sudo().search([("revision_of_id", "=", root.id)], order="revision_number desc, id desc")
+        revisions = self.sudo().search(
+            ["|", ("id", "=", root.id), ("revision_of_id", "=", root.id)],
+            order="revision_number desc, id desc",
+        )
         return {
             "type": "ir.actions.act_window",
             "name": _("Budget Revisions"),
@@ -774,25 +774,36 @@ class PrBudgetRequisition(models.Model):
 
     def action_request_revision(self):
         self.ensure_one()
+        pending = self._get_pending_revision()
+        if pending:
+            return self._open_requisition_action(pending, _("Budget Revision"))
         if not self._can_user_request_revision(self.env.user):
             raise UserError(_("You cannot request a revision for this budget."))
-        if not self.generated_budget_id:
+        budget = self.generated_budget_id or self._get_revision_backend_budget()
+        if not budget:
             raise UserError(_("No approved backend budget is available to revise."))
-        if self.state != "approved":
-            return self._open_requisition_action(self, _("Budget Revision"))
 
-        revision_number = (self.revision_number or 0) + 1
-        self.write({
+        root = self._get_revision_root()
+        existing_numbers = root.revision_ids.mapped("revision_number")
+        next_rev = max(existing_numbers or [0]) + 1
+        new_revision = self.copy(default={
+            "name": f"{root.name}-R{next_rev}",
+            "revision_of_id": root.id,
+            "revision_number": next_rev,
             "state": "draft",
-            "revision_number": revision_number,
+            "generated_budget_id": budget.id,
             "rejection_reason": False,
         })
-        self._reset_role_approvals()
+        new_revision._reset_role_approvals()
         self.message_post(
-            body=_("Budget revision R%s started. Edit the existing lines, then submit for approval again.")
-            % revision_number
+            body=_("Budget revision %s created while preserving this approved requisition.")
+            % new_revision.name
         )
-        return self._open_requisition_action(self, _("Budget Revision"))
+        new_revision.message_post(
+            body=_("Budget revision R%s created from %s. Edit the lines, then submit for approval.")
+            % (next_rev, self.name)
+        )
+        return self._open_requisition_action(new_revision, _("Budget Revision"))
 
     def _apply_planned_amounts_to_budget(self, budget, planned_by_cost_center):
         self.ensure_one()
@@ -871,7 +882,6 @@ class PrBudgetRequisition(models.Model):
                 "user_id": self.requested_by_id.id,
                 "date_from": self.period_date_from,
                 "date_to": self.period_date_to,
-                "budget_period_months": self.budget_period_months,
                 "expense_type": self.expense_type,
                 "scope": "department",
                 "department_id": self.department_id.id,
@@ -879,10 +889,9 @@ class PrBudgetRequisition(models.Model):
             })
             budget.message_post(body=_("Generated from department budget requisition %s.") % self.display_name)
         else:
-            budget.write({
+            budget.with_context(allow_budget_revision_date_update=True).write({
                 "date_from": self.period_date_from,
                 "date_to": self.period_date_to,
-                "budget_period_months": self.budget_period_months,
                 "expense_type": self.expense_type,
                 "scope": "department",
                 "department_id": self.department_id.id,

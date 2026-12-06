@@ -10,10 +10,6 @@ class CrossoveredBudget(models.Model):
     _rec_name = "budget_sequence"
 
     budget_sequence = fields.Char(string="Budget Code", readonly=True, default='New')
-    budget_period_months = fields.Selection(
-        [("3", "3 Months"), ("6", "6 Months"), ("12", "12 Months")],
-        string="Budget Period",
-    )
     expense_type = fields.Selection(
         [("opex", "Opex"), ("capex", "Capex")],
         string="Expense Type",
@@ -522,6 +518,13 @@ class CrossoveredBudget(models.Model):
                 analytic.budget_allowance = totals.get(analytic.id, 0.0)
 
     def write(self, vals):
+        if (
+            ("date_from" in vals or "date_to" in vals)
+            and not self.env.context.get("allow_budget_revision_date_update")
+        ):
+            for rec in self:
+                if rec.state != "draft":
+                    raise UserError(_("Budget dates can only be modified while the budget is in Draft state."))
         if vals.get("state") == "draft" and "approval_state" not in vals:
             vals["approval_state"] = "draft"
         return super().write(vals)

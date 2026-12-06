@@ -15,7 +15,6 @@
                 <field name="revision_of_id" optional="hide"/>
                 <field name="revision_number" optional="hide"/>
                 <field name="revision_count" optional="hide"/>
-                <field name="budget_period_months"/>
                 <field name="period_date_from"/>
                 <field name="period_date_to"/>
                 <field name="total_budget_amount" sum="Current Budget"/>
@@ -102,8 +101,8 @@
                     <div class="alert alert-info" role="alert" invisible="revision_number == 0 and not revision_of_id">
                         <strong>Revised Budget</strong>
                         <span>
-                            This requisition is under budget revision. It keeps the same request and updates the budget
-                            after approval.
+                            This is a budget revision linked to the original approved requisition. It will update the
+                            shared budget after approval while preserving previous versions.
                         </span>
                     </div>
                     <div class="alert alert-success d-inline-block mb-3" role="alert"
@@ -114,6 +113,14 @@
                         </h2>
                     </div>
                     <div class="oe_button_box" name="button_box">
+                        <button name="action_open_revisions" type="object"
+                                class="oe_stat_button" icon="fa-history"
+                                invisible="revision_count == 0 and not revision_of_id">
+                            <div class="o_stat_info">
+                                <span class="o_stat_text">Revision</span>
+                                <span class="o_stat_text">History</span>
+                            </div>
+                        </button>
                         <button name="action_open_generated_budget" type="object"
                                 class="oe_stat_button" icon="fa-bar-chart"
                                 invisible="not generated_budget_id">
@@ -138,9 +145,8 @@
                             <field name="currency_id" invisible="1"/>
                             <field name="scope" readonly="1"/>
                             <field name="expense_type" readonly="state != 'draft' or revision_of_id"/>
-                            <field name="budget_period_months" readonly="state != 'draft' or revision_of_id"/>
                             <field name="period_date_from" readonly="state != 'draft' or revision_of_id"/>
-                            <field name="period_date_to" readonly="1"/>
+                            <field name="period_date_to" readonly="state != 'draft'"/>
                             <field name="generated_budget_id" readonly="1" invisible="not generated_budget_id"/>
                         </group>
                     </group>
