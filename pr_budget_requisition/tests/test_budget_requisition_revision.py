@@ -1,6 +1,6 @@
 from datetime import date
 
-from odoo.exceptions import UserError
+from odoo.exceptions import UserError, ValidationError
 from odoo.tests.common import TransactionCase
 
 
@@ -96,8 +96,11 @@ class TestBudgetRequisitionRevision(TransactionCase):
         self.assertEqual(dup_action["res_id"], r1.id)
         self.assertEqual(len(orig.revision_ids), 1)
 
-        # Update R1 amount and extend Budget End Date, then approve it
-        r1.write({"period_date_to": date(2099, 9, 30)})
+        # Update R1 amount, move Budget Start Date backward, and extend Budget End Date, then approve it
+        r1.write({
+            "period_date_from": date(2098, 12, 1),
+            "period_date_to": date(2099, 9, 30),
+        })
         r1.line_ids.write({"requested_amount": 1500.0})
         r1.action_submit()
         r1._complete_approval()
@@ -105,10 +108,13 @@ class TestBudgetRequisitionRevision(TransactionCase):
         budget.invalidate_recordset()
         self.assertEqual(r1.state, "approved")
         self.assertEqual(budget.budget_amount_total, 1500.0)
+        self.assertEqual(budget.date_from, date(2098, 12, 1))
         self.assertEqual(budget.date_to, date(2099, 9, 30))
+        self.assertEqual(budget.crossovered_budget_line.mapped("date_from"), [date(2098, 12, 1)])
         self.assertEqual(budget.crossovered_budget_line.mapped("date_to"), [date(2099, 9, 30)])
         self.assertFalse(budget.pr_under_revision)
         self.assertEqual(orig.total_requested_amount, 1000.0)
+        self.assertEqual(orig.period_date_from, date(2099, 1, 1))
         self.assertEqual(orig.period_date_to, date(2099, 6, 30))
 
         # Superseded original cannot spawn another revision; only latest approved R1 can
@@ -133,6 +139,13 @@ class TestBudgetRequisitionRevision(TransactionCase):
         # Shortening Budget End Date on draft revision is also allowed when >= period_date_from
         r2.write({"period_date_to": date(2099, 8, 31)})
         self.assertEqual(r2.period_date_to, date(2099, 8, 31))
+
+        # Moving Budget Start Date forward relative to latest approved revision (R1: 2098-12-01) is blocked
+        with self.assertRaises(ValidationError):
+            r2.write({"period_date_from": date(2098, 12, 15)})
+        # Moving Budget Start Date backward on R2 is allowed
+        r2.write({"period_date_from": date(2098, 11, 1)})
+        self.assertEqual(r2.period_date_from, date(2098, 11, 1))
 
         # Cost center cannot be changed on existing lines or added with a non-original cost center
         self.assertEqual(r2.allowed_revision_cost_center_ids, self.cost_center)
