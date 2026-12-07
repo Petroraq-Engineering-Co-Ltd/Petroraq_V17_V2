@@ -28,7 +28,7 @@ class TestBudgetRequisitionRevision(TransactionCase):
                 cls.env.ref("base.group_user").id,
                 cls.env.ref("purchase.group_purchase_manager").id,
                 cls.env.ref("account.group_account_manager").id,
-                cls.env.ref("pr_custom_purchase.managing_director").id,
+                cls.env.ref("pr_hr.group_hr_md").id,
             ])],
         })
         cls.employee = cls.env["hr.employee"].create({

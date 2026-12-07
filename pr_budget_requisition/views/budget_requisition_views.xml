@@ -318,7 +318,7 @@
             ref('pr_custom_purchase.project_engineer'),
             ref('pr_custom_purchase.project_manager'),
             ref('pr_custom_purchase.operations_director'),
-            ref('pr_custom_purchase.managing_director'),
+            ref('pr_hr.group_hr_md'),
             ref('pr_custom_purchase.inventory_qc'),
             ref('pr_custom_purchase.inventory_data_entry'),
             ref('pr_custom_purchase.inventory_admin'),
@@ -352,5 +352,5 @@
               parent="pr_custom_purchase.menu_purchase_requisition_main_others"
               action="action_pr_budget_requisition_all"
               sequence="30"
-              groups="base.group_user,pr_custom_purchase.procurement_admin,purchase.group_purchase_manager,pr_custom_purchase.project_manager,pr_custom_purchase.managing_director,pr_custom_purchase.group_pr_approver,account.group_account_manager,account.group_account_user"/>
+              groups="base.group_user,pr_custom_purchase.procurement_admin,purchase.group_purchase_manager,pr_custom_purchase.project_manager,pr_hr.group_hr_md,pr_custom_purchase.group_pr_approver,account.group_account_manager,account.group_account_user"/>
 </odoo>

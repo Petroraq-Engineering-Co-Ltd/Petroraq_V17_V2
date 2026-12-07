@@ -23,7 +23,7 @@
                 (4, ref('purchase.group_purchase_manager')),
                 (4, ref('pr_custom_purchase.procurement_admin')),
                 (4, ref('pr_custom_purchase.project_manager')),
-                (4, ref('pr_custom_purchase.managing_director')),
+                (4, ref('pr_hr.group_hr_md')),
                 (4, ref('pr_custom_purchase.group_pr_approver'))
             ]"/>
             <field name="domain_force">[(1, '=', 1)]</field>
@@ -51,7 +51,7 @@
                 (4, ref('purchase.group_purchase_manager')),
                 (4, ref('pr_custom_purchase.procurement_admin')),
                 (4, ref('pr_custom_purchase.project_manager')),
-                (4, ref('pr_custom_purchase.managing_director')),
+                (4, ref('pr_hr.group_hr_md')),
                 (4, ref('pr_custom_purchase.group_pr_approver'))
             ]"/>
             <field name="domain_force">[(1, '=', 1)]</field>
