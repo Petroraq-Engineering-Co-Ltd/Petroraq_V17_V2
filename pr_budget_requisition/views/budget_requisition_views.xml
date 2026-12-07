@@ -150,7 +150,7 @@
                             <field name="currency_id" invisible="1"/>
                             <field name="scope" readonly="1"/>
                             <field name="expense_type" readonly="state != 'draft' or revision_of_id"/>
-                            <field name="period_date_from" readonly="state != 'draft' or revision_of_id"/>
+                            <field name="period_date_from" readonly="state != 'draft'"/>
                             <field name="period_date_to" readonly="state != 'draft'"/>
                             <field name="generated_budget_id" readonly="1" invisible="not generated_budget_id"/>
                         </group>

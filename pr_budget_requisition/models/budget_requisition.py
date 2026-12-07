@@ -361,17 +361,28 @@ class PrBudgetRequisition(models.Model):
             is_accounts = "accounts" in user_roles
             is_md = "md" in user_roles
 
-            rec.can_department_approve = rec.state == "department_approval" and is_department_manager
             if from_dashboard:
+                rec.can_department_approve = rec.state == "department_approval" and is_department_manager
                 rec.can_accounts_approve = rec.state == "accounts_approval" and is_accounts
                 rec.can_md_approve = rec.state == "md_approval" and is_md
             else:
-                rec.can_accounts_approve = (
-                    rec.state in ("department_approval", "accounts_approval") and is_accounts
-                )
-                rec.can_md_approve = (
+                can_md = (
                     rec.state in ("department_approval", "accounts_approval", "md_approval") and is_md
                 )
+                can_accounts = (
+                    not can_md
+                    and rec.state in ("department_approval", "accounts_approval")
+                    and is_accounts
+                )
+                can_dept = (
+                    not can_md
+                    and not can_accounts
+                    and rec.state == "department_approval"
+                    and is_department_manager
+                )
+                rec.can_md_approve = can_md
+                rec.can_accounts_approve = can_accounts
+                rec.can_department_approve = can_dept
 
             rec.can_reject = (
                 rec.state in ("draft", "department_approval", "accounts_approval", "md_approval")
@@ -451,7 +462,6 @@ class PrBudgetRequisition(models.Model):
     def write(self, vals):
         revision_identity_fields = {
             "department_id",
-            "period_date_from",
             "expense_type",
             "scope",
         }
@@ -459,8 +469,8 @@ class PrBudgetRequisition(models.Model):
             for rec in self:
                 if rec.generated_budget_id:
                     raise UserError(
-                        _("Budget revisions keep the original department, start date, and Opex/Capex type. "
-                          "Edit the budget end date or budget lines, or create a new budget for a different department/type.")
+                        _("Budget revisions keep the original department and Opex/Capex type. "
+                          "Edit the budget dates or budget lines, or create a new budget for a different department/type.")
                     )
         protected_fields = {
             "request_date",
@@ -491,11 +501,26 @@ class PrBudgetRequisition(models.Model):
             (roots_to_refresh | roots_to_refresh.mapped("revision_ids")).sudo()._compute_is_latest_revision()
         return res
 
-    @api.constrains("period_date_from", "period_date_to")
+    @api.constrains("period_date_from", "period_date_to", "revision_of_id", "generated_budget_id")
     def _check_period_dates(self):
         for rec in self:
             if rec.period_date_from and rec.period_date_to and rec.period_date_to < rec.period_date_from:
                 raise ValidationError(_("Budget End Date cannot be before Budget Start Date."))
+            if rec.revision_of_id and rec.period_date_from:
+                source = rec._get_latest_revision_source()
+                baseline_date_from = (
+                    source.period_date_from
+                    if source and source != rec
+                    else (rec.generated_budget_id.date_from if rec.generated_budget_id else False)
+                )
+                if baseline_date_from and rec.period_date_from > baseline_date_from:
+                    raise ValidationError(
+                        _(
+                            "Budget Start Date on a revision can only move backward "
+                            "(on or before %s), not forward."
+                        )
+                        % baseline_date_from
+                    )
 
     def _planned_amounts_by_cost_center(self):
         self.ensure_one()
@@ -664,7 +689,7 @@ class PrBudgetRequisition(models.Model):
         return roles
 
     def _get_forward_escalated_stage(self, default_next_role):
-        """Inspect active Accounts candidate(s) in the company and escalate to MD if any holds MD rights."""
+        """Escalate Accounts to MD when any active non-admin company Accountant holds MD rights."""
         self.ensure_one()
         role_to_state = {
             "department_manager": "department_approval",
@@ -674,24 +699,24 @@ class PrBudgetRequisition(models.Model):
         if default_next_role != "accounts":
             return default_next_role, role_to_state.get(default_next_role, "accounts_approval")
 
-        candidates = self.env["res.users"]
-        if "accounts" in self._get_user_budget_roles(self.env.user):
-            candidates |= self.env.user
-
         group = self.env.ref("account.group_account_manager", raise_if_not_found=False)
+        candidates = self.env["res.users"]
         if group:
-            group_users = self.env["res.users"].browse(group.sudo().users.ids).filtered(
+            excluded_users = (
+                (self.env.ref("base.user_admin", raise_if_not_found=False) or self.env["res.users"])
+                | (self.env.ref("base.user_root", raise_if_not_found=False) or self.env["res.users"])
+            )
+            candidates = self.env["res.users"].sudo().browse(group.sudo().users.ids).filtered(
                 lambda u: (
                     u.active
+                    and u not in excluded_users
                     and (not self.company_id or self.company_id in u.company_ids)
                     and not u.has_group("pr_account.custom_group_accounting_manager")
                 )
             )
-            candidates |= group_users
 
-        for candidate in candidates:
-            if "md" in self._get_user_budget_roles(candidate):
-                return "md", "md_approval"
+        if any("md" in self._get_user_budget_roles(candidate) for candidate in candidates):
+            return "md", "md_approval"
 
         return "accounts", "accounts_approval"
 
@@ -710,23 +735,13 @@ class PrBudgetRequisition(models.Model):
             and manager_user in (self.requested_by_id, self.create_uid, submitter_user)
         )
 
-        if manager_user and not creator_is_dept_manager:
-            chain = (
-                ("department_manager", "department_approval"),
-                ("accounts", "accounts_approval"),
-                ("md", "md_approval"),
-            )
-            target_role, target_state = chain[0]
-            for role, state in chain[1:]:
-                if role in manager_roles:
-                    target_role, target_state = role, state
-                else:
-                    break
-            if target_role == "accounts":
-                return self._get_forward_escalated_stage("accounts")
-            return target_role, target_state
-
         active_roles = creator_roles | submitter_roles | manager_roles
+        if manager_user and not creator_is_dept_manager:
+            if "accounts" in manager_roles or "md" in manager_roles:
+                target_role = "md" if "accounts" in active_roles else "accounts"
+                return self._get_forward_escalated_stage(target_role)
+            return "department_manager", "department_approval"
+
         target_role = "md" if "accounts" in active_roles else "accounts"
         return self._get_forward_escalated_stage(target_role)
 
@@ -853,7 +868,7 @@ class PrBudgetRequisition(models.Model):
                 vals["department_approved"] = True
                 if dept_actor:
                     vals["department_approved_by_id"] = dept_actor.id
-            if target_state == "md_approval":
+            if target_state == "md_approval" or accounts_actor:
                 vals["accounts_approved"] = True
                 if accounts_actor:
                     vals["accounts_approved_by_id"] = accounts_actor.id
@@ -871,7 +886,7 @@ class PrBudgetRequisition(models.Model):
         for rec in self:
             if rec.state != "department_approval":
                 continue
-            if not rec.can_department_approve:
+            if "department_manager" not in rec._get_user_budget_roles(self.env.user):
                 raise UserError(_("Only the selected Department Manager can approve this stage."))
             rec._approve_current_stage(target_stage="department_manager")
 
@@ -879,7 +894,7 @@ class PrBudgetRequisition(models.Model):
         for rec in self:
             if rec.state not in ("department_approval", "accounts_approval"):
                 continue
-            if not rec.can_accounts_approve:
+            if "accounts" not in rec._get_user_budget_roles(self.env.user):
                 raise UserError(_("Only Accounts can approve this stage."))
             rec._validate_dashboard_intermediate_approvals("accounts")
             rec._approve_current_stage(target_stage="accounts")
@@ -888,7 +903,7 @@ class PrBudgetRequisition(models.Model):
         for rec in self:
             if rec.state not in ("department_approval", "accounts_approval", "md_approval"):
                 continue
-            if not rec.can_md_approve:
+            if "md" not in rec._get_user_budget_roles(self.env.user):
                 raise UserError(_("Only Managing Director can approve this stage."))
             rec._validate_dashboard_intermediate_approvals("md")
             rec._approve_current_stage(target_stage="md")
