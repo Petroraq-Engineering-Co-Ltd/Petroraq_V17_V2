@@ -182,10 +182,20 @@ class PrBudgetReportWizard(models.TransientModel):
                 else:
                     bank_spent += spent
 
+        payroll_spent = 0.0
+        if hasattr(analytic, "_get_payroll_batch_budget_map"):
+            payroll_spent = analytic._get_payroll_batch_budget_map(
+                date_from=date_from,
+                date_to=date_to,
+                budget=budget,
+                expensed_only=False,
+            ).get(analytic.id, 0.0)
+
         return {
             "po_spent": po_spent,
             "cash_spent": cash_spent,
             "bank_spent": bank_spent,
+            "payroll_spent": payroll_spent,
             "po_count": len(po_ids),
             "cash_voucher_count": len(cash_ids),
             "bank_voucher_count": len(bank_ids),
@@ -201,7 +211,7 @@ class PrBudgetReportWizard(models.TransientModel):
         requisitions = Requisition.search([
             ("generated_budget_id", "in", budgets.ids),
             ("state", "=", "approved"),
-        ], order="id desc")
+        ], order="revision_number desc, id desc")
         requisition_by_budget = {}
         for requisition in requisitions:
             if requisition.generated_budget_id:
@@ -229,6 +239,7 @@ class PrBudgetReportWizard(models.TransientModel):
                     breakdown["po_spent"]
                     + breakdown["cash_spent"]
                     + breakdown["bank_spent"]
+                    + breakdown.get("payroll_spent", 0.0)
                 )
                 planned_amount = budget_line.planned_amount or 0.0
                 remaining_amount = planned_amount - spent_amount
@@ -246,7 +257,6 @@ class PrBudgetReportWizard(models.TransientModel):
                     "cost_center_id": analytic.id,
                     "expense_type": budget.expense_type,
                     "scope": budget.scope,
-                    "budget_period_months": getattr(budget, "budget_period_months", False),
                     "date_from": line_date_from,
                     "date_to": line_date_to,
                     "budget_state": budget.state,
@@ -459,7 +469,7 @@ class PrBudgetReportWizard(models.TransientModel):
                 "manager_name": line.department_manager_user_id.display_name or "",
                 "expense_type_label": self._selection_label(line, "expense_type") if line.expense_type else "",
                 "scope_label": self._selection_label(line, "scope") if line.scope else "",
-                "period_label": self._selection_label(line, "budget_period_months") if line.budget_period_months else "",
+                "period_label": f"{self._format_report_date(line.date_from)} - {self._format_report_date(line.date_to)}" if (line.date_from or line.date_to) else "",
                 "budget_state_label": self._selection_label(line, "budget_state") if line.budget_state else "",
                 "approval_state_label": self._selection_label(line, "approval_state") if line.approval_state else "",
                 "date_from": self._format_report_date(line.date_from),
@@ -521,11 +531,6 @@ class PrBudgetReportLine(models.TransientModel):
     scope = fields.Selection(
         [("department", "Department"), ("project", "Project"), ("trading", "Trading")],
         string="Applies To",
-        readonly=True,
-    )
-    budget_period_months = fields.Selection(
-        [("3", "3 Months"), ("6", "6 Months"), ("12", "12 Months")],
-        string="Budget Period",
         readonly=True,
     )
     date_from = fields.Date(string="Start Date", readonly=True)

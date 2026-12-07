@@ -42,7 +42,6 @@
                 <field name="cost_center_id"/>
                 <field name="expense_type"/>
                 <field name="scope"/>
-                <field name="budget_period_months"/>
                 <field name="date_from"/>
                 <field name="date_to"/>
                 <field name="planned_amount" sum="Budget Created"/>
@@ -121,7 +120,6 @@
                     <filter name="group_budget" string="Budget" context="{'group_by': 'budget_id'}"/>
                     <filter name="group_cost_center" string="Cost Center" context="{'group_by': 'cost_center_id'}"/>
                     <filter name="group_expense_type" string="Expense Type" context="{'group_by': 'expense_type'}"/>
-                    <filter name="group_period" string="Budget Period" context="{'group_by': 'budget_period_months'}"/>
                     <filter name="group_status" string="Budget Status" context="{'group_by': 'budget_state'}"/>
                 </group>
             </search>

@@ -650,6 +650,8 @@ class HrPayslip(models.Model):
         """Return True for payroll JE lines that must not receive cost centers."""
         salary_rule = salary_rule.sudo() if salary_rule else self.env["hr.salary.rule"]
         account = (account or salary_rule.account_id).sudo() if (account or salary_rule) else self.env["account.account"]
+        if not account or account.account_type != "expense":
+            return True
         code = (salary_rule.code or "").strip().upper() if salary_rule else ""
 
         searchable_text = " ".join(filter(None, [
