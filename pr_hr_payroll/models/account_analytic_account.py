@@ -4,7 +4,7 @@ from odoo import fields, models
 class AccountAnalyticAccount(models.Model):
     _inherit = "account.analytic.account"
 
-    def _get_payroll_batch_budget_map(self, date_from=False, date_to=False, budget=False, expensed_only=False):
+    def _get_payroll_batch_budget_map(self, date_from=False, date_to=False, budget=False, expensed_only=False, batches=False):
         """Return payroll batch budget amounts keyed by analytic account ID."""
         analytic_ids = set(self.ids)
         amounts_by_analytic = {analytic_id: 0.0 for analytic_id in analytic_ids}
@@ -12,23 +12,26 @@ class AccountAnalyticAccount(models.Model):
             return amounts_by_analytic
 
         PayslipRun = self.env["hr.payslip.run"].sudo()
-        domain = [
-            "|",
-            ("approval_state", "in", ("submitted", "approved")),
-            ("state", "in", ("close", "paid")),
-        ]
-        if budget:
-            budget_id = budget.id if hasattr(budget, "id") else budget
-            domain.append(("budget_id", "=", budget_id))
+        if batches is not False:
+            batches = batches.sudo()
         else:
-            domain.append(("budget_id", "!=", False))
-        if expensed_only:
-            domain.extend([
-                ("salary_journal_entry_id", "!=", False),
-                ("salary_journal_entry_id.state", "=", "posted"),
-            ])
+            domain = [
+                "|",
+                ("approval_state", "in", ("submitted", "approved")),
+                ("state", "in", ("close", "paid")),
+            ]
+            if budget:
+                budget_id = budget.id if hasattr(budget, "id") else budget
+                domain.append(("budget_id", "=", budget_id))
+            else:
+                domain.append(("budget_id", "!=", False))
+            if expensed_only:
+                domain.extend([
+                    ("salary_journal_entry_id", "!=", False),
+                    ("salary_journal_entry_id.state", "=", "posted"),
+                ])
 
-        batches = PayslipRun.search(domain)
+            batches = PayslipRun.search(domain)
         if not batches:
             return amounts_by_analytic
 
