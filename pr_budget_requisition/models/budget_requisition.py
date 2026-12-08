@@ -22,6 +22,7 @@ class PrBudgetRequisition(models.Model):
         string="Requested By",
         default=lambda self: self.env.user,
         readonly=True,
+        copy=False,
         tracking=True,
     )
     company_id = fields.Many2one(
@@ -320,6 +321,22 @@ class PrBudgetRequisition(models.Model):
             rec.total_remaining_amount = sum(metric["remaining"] for metric in metrics.values())
 
     @api.depends_context("uid")
+    def _get_user_budget_roles(self, user=None):
+        """Resolve dynamic budget requisition approval roles for a user."""
+        self.ensure_one()
+        user = user or self.env.user
+        roles = set()
+        if self.department_manager_user_id == user:
+            roles.add("department_manager")
+        if (
+            user.has_group("account.group_account_manager")
+            and not user.has_group("pr_account.custom_group_accounting_manager")
+        ):
+            roles.add("accounts")
+        if user.has_group("pr_hr.group_hr_md"):
+            roles.add("md")
+        return roles
+
     @api.depends(
         "state",
         "requested_by_id",
@@ -329,30 +346,51 @@ class PrBudgetRequisition(models.Model):
         "revision_ids.state",
         "revision_ids.revision_number",
     )
+    @api.depends_context("uid", "from_approval_dashboard")
     def _compute_role_flags(self):
         user = self.env.user
-        is_accounts = (
-            user.has_group("account.group_account_manager")
-            and not user.has_group("pr_account.custom_group_accounting_manager")
-        )
-        is_md = user.has_group("pr_custom_purchase.managing_director")
+        from_dashboard = bool(self.env.context.get("from_approval_dashboard"))
         is_admin = (
             user.has_group("pr_custom_purchase.procurement_admin")
             or user.has_group("purchase.group_purchase_manager")
         )
         for rec in self:
             is_requester = rec.requested_by_id == user
-            is_department_manager = rec.department_manager_user_id == user
-            rec.can_department_approve = rec.state == "department_approval" and is_department_manager
-            rec.can_accounts_approve = rec.state == "accounts_approval" and is_accounts
-            rec.can_md_approve = rec.state == "md_approval" and is_md
+            user_roles = rec._get_user_budget_roles(user)
+            is_department_manager = "department_manager" in user_roles
+            is_accounts = "accounts" in user_roles
+            is_md = "md" in user_roles
+
+            if from_dashboard:
+                rec.can_department_approve = rec.state == "department_approval" and is_department_manager
+                rec.can_accounts_approve = rec.state == "accounts_approval" and is_accounts
+                rec.can_md_approve = rec.state == "md_approval" and is_md
+            else:
+                can_md = (
+                    rec.state in ("department_approval", "accounts_approval", "md_approval") and is_md
+                )
+                can_accounts = (
+                    not can_md
+                    and rec.state in ("department_approval", "accounts_approval")
+                    and is_accounts
+                )
+                can_dept = (
+                    not can_md
+                    and not can_accounts
+                    and rec.state == "department_approval"
+                    and is_department_manager
+                )
+                rec.can_md_approve = can_md
+                rec.can_accounts_approve = can_accounts
+                rec.can_department_approve = can_dept
+
             rec.can_reject = (
                 rec.state in ("draft", "department_approval", "accounts_approval", "md_approval")
                 and (
                     (rec.state == "draft" and is_requester)
-                    or (rec.state == "department_approval" and is_department_manager)
-                    or (rec.state == "accounts_approval" and is_accounts)
-                    or (rec.state == "md_approval" and is_md)
+                    or rec.can_department_approve
+                    or rec.can_accounts_approve
+                    or rec.can_md_approve
                     or is_admin
                 )
             )
@@ -424,7 +462,6 @@ class PrBudgetRequisition(models.Model):
     def write(self, vals):
         revision_identity_fields = {
             "department_id",
-            "period_date_from",
             "expense_type",
             "scope",
         }
@@ -432,8 +469,8 @@ class PrBudgetRequisition(models.Model):
             for rec in self:
                 if rec.generated_budget_id:
                     raise UserError(
-                        _("Budget revisions keep the original department, start date, and Opex/Capex type. "
-                          "Edit the budget end date or budget lines, or create a new budget for a different department/type.")
+                        _("Budget revisions keep the original department and Opex/Capex type. "
+                          "Edit the budget dates or budget lines, or create a new budget for a different department/type.")
                     )
         protected_fields = {
             "request_date",
@@ -464,11 +501,26 @@ class PrBudgetRequisition(models.Model):
             (roots_to_refresh | roots_to_refresh.mapped("revision_ids")).sudo()._compute_is_latest_revision()
         return res
 
-    @api.constrains("period_date_from", "period_date_to")
+    @api.constrains("period_date_from", "period_date_to", "revision_of_id", "generated_budget_id")
     def _check_period_dates(self):
         for rec in self:
             if rec.period_date_from and rec.period_date_to and rec.period_date_to < rec.period_date_from:
                 raise ValidationError(_("Budget End Date cannot be before Budget Start Date."))
+            if rec.revision_of_id and rec.period_date_from:
+                source = rec._get_latest_revision_source()
+                baseline_date_from = (
+                    source.period_date_from
+                    if source and source != rec
+                    else (rec.generated_budget_id.date_from if rec.generated_budget_id else False)
+                )
+                if baseline_date_from and rec.period_date_from > baseline_date_from:
+                    raise ValidationError(
+                        _(
+                            "Budget Start Date on a revision can only move backward "
+                            "(on or before %s), not forward."
+                        )
+                        % baseline_date_from
+                    )
 
     def _planned_amounts_by_cost_center(self):
         self.ensure_one()
@@ -597,39 +649,129 @@ class PrBudgetRequisition(models.Model):
             if vals:
                 rec.write(vals)
 
-    def _record_current_user_roles(self):
-        """One approval click covers every approval role held by the user."""
+    def _record_current_user_roles(self, target_stage=False):
+        """Record roles held by the current user, and mark skipped stages on backend skip-level approval."""
         self.ensure_one()
         user = self.env.user
+        user_roles = self._get_user_budget_roles(user)
         vals = {}
         roles = []
-        if not self.department_approved and self.department_manager_user_id == user:
-            vals.update({
-                "department_approved": True,
-                "department_approved_by_id": user.id,
-            })
-            roles.append(_("Department Manager"))
-        if (
-            not self.accounts_approved
-            and (
-                user.has_group("account.group_account_manager")
-                and not user.has_group("pr_account.custom_group_accounting_manager")
-            )
+
+        if not self.department_approved and (
+            "department_manager" in user_roles or target_stage in ("accounts", "md")
         ):
-            vals.update({
-                "accounts_approved": True,
-                "accounts_approved_by_id": user.id,
-            })
-            roles.append(_("Accounts"))
-        if not self.md_approved and user.has_group("pr_custom_purchase.managing_director"):
+            vals["department_approved"] = True
+            if "department_manager" in user_roles:
+                vals["department_approved_by_id"] = user.id
+                roles.append(_("Department Manager"))
+            else:
+                roles.append(_("Department Manager (Skip-Level)"))
+
+        if not self.accounts_approved and (
+            "accounts" in user_roles or target_stage == "md"
+        ):
+            vals["accounts_approved"] = True
+            if "accounts" in user_roles:
+                vals["accounts_approved_by_id"] = user.id
+                roles.append(_("Accounts"))
+            else:
+                roles.append(_("Accounts (Skip-Level)"))
+
+        if not self.md_approved and "md" in user_roles:
             vals.update({
                 "md_approved": True,
                 "md_approved_by_id": user.id,
             })
             roles.append(_("Managing Director"))
+
         if vals:
             self.write(vals)
         return roles
+
+    def _get_forward_escalated_stage(self, default_next_role):
+        """Escalate Accounts to MD when any active non-admin company Accountant holds MD rights."""
+        self.ensure_one()
+        role_to_state = {
+            "department_manager": "department_approval",
+            "accounts": "accounts_approval",
+            "md": "md_approval",
+        }
+        if default_next_role != "accounts":
+            return default_next_role, role_to_state.get(default_next_role, "accounts_approval")
+
+        group = self.env.ref("account.group_account_manager", raise_if_not_found=False)
+        candidates = self.env["res.users"]
+        if group:
+            excluded_users = (
+                (self.env.ref("base.user_admin", raise_if_not_found=False) or self.env["res.users"])
+                | (self.env.ref("base.user_root", raise_if_not_found=False) or self.env["res.users"])
+            )
+            candidates = self.env["res.users"].sudo().browse(group.sudo().users.ids).filtered(
+                lambda u: (
+                    u.active
+                    and u not in excluded_users
+                    and (not self.company_id or self.company_id in u.company_ids)
+                    and not u.has_group("pr_account.custom_group_accounting_manager")
+                )
+            )
+
+        if any("md" in self._get_user_budget_roles(candidate) for candidate in candidates):
+            return "md", "md_approval"
+
+        return "accounts", "accounts_approval"
+
+    def _get_submit_target_routing(self):
+        """Compute initial routing stage on submit using sequential role traversal."""
+        self.ensure_one()
+        manager_user = self.department_manager_user_id or self.department_id.manager_id.user_id
+        creator_user = self.requested_by_id or self.create_uid or self.env.user
+        submitter_user = self.env.user
+
+        creator_roles = self._get_user_budget_roles(creator_user)
+        submitter_roles = self._get_user_budget_roles(submitter_user)
+        manager_roles = self._get_user_budget_roles(manager_user) if manager_user else set()
+        creator_is_dept_manager = bool(
+            manager_user
+            and manager_user in (self.requested_by_id, self.create_uid, submitter_user)
+        )
+
+        active_roles = creator_roles | submitter_roles | manager_roles
+        if manager_user and not creator_is_dept_manager:
+            if "accounts" in manager_roles or "md" in manager_roles:
+                target_role = "md" if "accounts" in active_roles else "accounts"
+                return self._get_forward_escalated_stage(target_role)
+            return "department_manager", "department_approval"
+
+        target_role = "md" if "accounts" in active_roles else "accounts"
+        return self._get_forward_escalated_stage(target_role)
+
+    def _validate_dashboard_intermediate_approvals(self, target_role):
+        """Block skip-level approvals from Approval Dashboard unless user holds intermediate roles."""
+        if not self.env.context.get("from_approval_dashboard"):
+            return
+
+        stage_chain = (
+            ("department_approval", "department_manager", _("Department Manager")),
+            ("accounts_approval", "accounts", _("Accounts")),
+            ("md_approval", "md", _("Managing Director")),
+        )
+        state_keys = [s[0] for s in stage_chain]
+        role_keys = [s[1] for s in stage_chain]
+
+        if self.state not in state_keys or target_role not in role_keys:
+            return
+
+        current_idx = state_keys.index(self.state)
+        target_idx = role_keys.index(target_role)
+        if target_idx > current_idx:
+            user_roles = self._get_user_budget_roles(self.env.user)
+            for idx in range(current_idx, target_idx):
+                _state, req_role, label = stage_chain[idx]
+                if req_role not in user_roles:
+                    raise UserError(
+                        _("You cannot approve this budget requisition until %s approval is completed.")
+                        % label
+                    )
 
     def _complete_approval(self):
         self.ensure_one()
@@ -655,16 +797,32 @@ class PrBudgetRequisition(models.Model):
                 % self.display_name,
             )
         elif not self.accounts_approved:
-            self.state = "accounts_approval"
-            self._notify_group(
-                ["account.group_account_manager"],
-                _("Budget Requisition Approval Needed"),
-                _("Budget requisition <b>%s</b> is waiting for Accounts approval.") % self.display_name,
-            )
+            _next_role, next_state = self._get_forward_escalated_stage("accounts")
+            if next_state == "md_approval":
+                self.write({
+                    "accounts_approved": True,
+                    "state": "md_approval",
+                })
+                self._notify_group(
+                    ["pr_hr.group_hr_md"],
+                    _("Budget Requisition Approval Needed"),
+                    _("Budget requisition <b>%s</b> is waiting for Managing Director approval.")
+                    % self.display_name,
+                )
+                self.message_post(
+                    body=_("Budget requisition escalated directly to Managing Director approval based on Accounts access rights.")
+                )
+            else:
+                self.state = "accounts_approval"
+                self._notify_group(
+                    ["account.group_account_manager"],
+                    _("Budget Requisition Approval Needed"),
+                    _("Budget requisition <b>%s</b> is waiting for Accounts approval.") % self.display_name,
+                )
         elif not self.md_approved:
             self.state = "md_approval"
             self._notify_group(
-                ["pr_custom_purchase.managing_director"],
+                ["pr_hr.group_hr_md"],
                 _("Budget Requisition Approval Needed"),
                 _("Budget requisition <b>%s</b> is waiting for Managing Director approval.")
                 % self.display_name,
@@ -672,10 +830,10 @@ class PrBudgetRequisition(models.Model):
         else:
             self._complete_approval()
 
-    def _approve_current_stage(self):
+    def _approve_current_stage(self, target_stage=False):
         self.ensure_one()
         self._backfill_completed_stages()
-        roles = self._record_current_user_roles()
+        roles = self._record_current_user_roles(target_stage=target_stage)
         if not roles:
             raise UserError(_("Your approval role has already been recorded for this requisition."))
         self.message_post(
@@ -693,33 +851,62 @@ class PrBudgetRequisition(models.Model):
             if rec.state != "draft":
                 continue
             rec._reset_role_approvals()
-            rec.write({"rejection_reason": False})
+            _target_role, target_state = rec._get_submit_target_routing()
+            vals = {"rejection_reason": False}
+
+            manager_user = rec.department_manager_user_id or rec.department_id.manager_id.user_id
+            dept_actor = manager_user or self.env.user
+            accounts_actor = next(
+                (
+                    u for u in (self.env.user, rec.requested_by_id, rec.create_uid, dept_actor)
+                    if u and "accounts" in rec._get_user_budget_roles(u)
+                ),
+                False,
+            )
+
+            if target_state in ("accounts_approval", "md_approval"):
+                vals["department_approved"] = True
+                if dept_actor:
+                    vals["department_approved_by_id"] = dept_actor.id
+            if target_state == "md_approval" or accounts_actor:
+                vals["accounts_approved"] = True
+                if accounts_actor:
+                    vals["accounts_approved_by_id"] = accounts_actor.id
+
+            rec.write(vals)
             rec._advance_to_next_unapproved_role()
-            rec.message_post(body=_("Budget requisition submitted for Department Manager approval."))
+            if rec.state == "department_approval":
+                rec.message_post(body=_("Budget requisition submitted for Department Manager approval."))
+            elif rec.state == "accounts_approval":
+                rec.message_post(body=_("Budget requisition submitted directly for Accounts approval."))
+            elif rec.state == "md_approval":
+                rec.message_post(body=_("Budget requisition submitted directly for Managing Director approval."))
 
     def action_department_approve(self):
         for rec in self:
             if rec.state != "department_approval":
                 continue
-            if not rec.can_department_approve:
+            if "department_manager" not in rec._get_user_budget_roles(self.env.user):
                 raise UserError(_("Only the selected Department Manager can approve this stage."))
-            rec._approve_current_stage()
+            rec._approve_current_stage(target_stage="department_manager")
 
     def action_accounts_approve(self):
         for rec in self:
-            if rec.state != "accounts_approval":
+            if rec.state not in ("department_approval", "accounts_approval"):
                 continue
-            if not rec.can_accounts_approve:
+            if "accounts" not in rec._get_user_budget_roles(self.env.user):
                 raise UserError(_("Only Accounts can approve this stage."))
-            rec._approve_current_stage()
+            rec._validate_dashboard_intermediate_approvals("accounts")
+            rec._approve_current_stage(target_stage="accounts")
 
     def action_md_approve(self):
         for rec in self:
-            if rec.state != "md_approval":
+            if rec.state not in ("department_approval", "accounts_approval", "md_approval"):
                 continue
-            if not rec.can_md_approve:
+            if "md" not in rec._get_user_budget_roles(self.env.user):
                 raise UserError(_("Only Managing Director can approve this stage."))
-            rec._approve_current_stage()
+            rec._validate_dashboard_intermediate_approvals("md")
+            rec._approve_current_stage(target_stage="md")
 
     def action_reset_to_draft(self):
         for rec in self:
@@ -837,6 +1024,7 @@ class PrBudgetRequisition(models.Model):
         next_rev = max(existing_numbers or [0]) + 1
         new_revision = self.copy(default={
             "name": f"{root.name}-R{next_rev}",
+            "requested_by_id": self.env.user.id,
             "revision_of_id": root.id,
             "revision_number": next_rev,
             "state": "draft",

@@ -222,9 +222,12 @@ class HrApprovalDashboardService(models.AbstractModel):
             ],
         ]
 
-        if user.has_group("account.group_account_manager") or user.has_group("account.group_account_user"):
+        if (
+            user.has_group("account.group_account_manager")
+            and not user.has_group("pr_account.custom_group_accounting_manager")
+        ):
             role_domains.append([("state", "=", "accounts_approval")])
-        if user.has_group("pr_custom_purchase.managing_director"):
+        if user.has_group("pr_hr.group_hr_md"):
             role_domains.append([("state", "=", "md_approval")])
         if (
             user.has_group("pr_custom_purchase.procurement_admin")
