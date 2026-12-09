@@ -638,6 +638,9 @@ class PurchaseRequisition(models.Model):
             vals["supervisor"] = vals.get("supervisor") or supervisor_user.name
             vals["supervisor_partner_id"] = vals.get("supervisor_partner_id") or str(supervisor_user.partner_id.id)
 
+        if budget:
+            self._check_work_order_revision_freeze(budget)
+
         record = super().create(vals)
         if record.name == "New":
             if record.pr_type == "cash":
@@ -703,9 +706,27 @@ class PurchaseRequisition(models.Model):
         return res
 
     # Checking when PR is approved
+    def _check_work_order_revision_freeze(self, bucket=None):
+        buckets = bucket if bucket is not None else self.mapped("expense_bucket_id")
+        for b in buckets.sudo():
+            wo = b.work_order_id if "work_order_id" in b._fields else False
+            if wo and hasattr(wo, "_has_pending_revision"):
+                pending_rev = wo._has_pending_revision()
+                if pending_rev:
+                    raise UserError(_(
+                        "Cannot create or submit a Purchase Requisition while Work Order revision '%s' is pending approval."
+                    ) % pending_rev.name)
+
     def write(self, vals):
         if vals.get("priority"):
             vals["required_date"] = self._required_date_from_priority(vals["priority"])
+
+        if vals.get("expense_bucket_id"):
+            budget = self.env["crossovered.budget"].sudo().browse(vals["expense_bucket_id"]).exists()
+            if budget:
+                self._check_work_order_revision_freeze(budget)
+        elif vals.get("approval") == "pending" or "line_ids" in vals:
+            self._check_work_order_revision_freeze()
 
         approval_changed = "approval" in vals
         res = super().write(vals)
@@ -938,6 +959,19 @@ class PurchaseRequisition(models.Model):
             ("generated_budget_id", "=", self.expense_bucket_id.id),
         ], order="revision_number desc, id desc", limit=1)
 
+    @api.model
+    def _get_boq_line_delivered_qty(self, boq_line):
+        sale_line = getattr(boq_line, "sale_order_line_id", False)
+        if not sale_line:
+            return 0.0
+        delivered = sale_line.qty_delivered or 0.0
+        if delivered <= 0.0:
+            return 0.0
+        boq_uom = boq_line.uom_id or (boq_line.product_id.uom_id if boq_line.product_id else False)
+        if boq_uom and sale_line.product_uom and sale_line.product_uom != boq_uom:
+            return sale_line.product_uom._compute_quantity(delivered, boq_uom)
+        return delivered
+
     def _prepare_source_product_line_values(self):
         self.ensure_one()
         bucket = self.expense_bucket_id.sudo()
@@ -978,7 +1012,7 @@ class PurchaseRequisition(models.Model):
                     quantities[key] += line.quantity or 0.0
             return quantities
 
-        def _remaining_quantity(cost_center, product, allowed_qty):
+        def _remaining_quantity(cost_center, product, allowed_qty, delivered_qty=0.0):
             if not cost_center or not product:
                 return 0.0
             domain = [
@@ -991,7 +1025,8 @@ class PurchaseRequisition(models.Model):
             if isinstance(self.id, int):
                 domain.append(("requisition_id", "!=", self.id))
             other_lines = self.env["purchase.requisition.line"].sudo().search(domain)
-            remaining = (allowed_qty or 0.0) - sum(other_lines.mapped("quantity"))
+            consumed = max(delivered_qty or 0.0, sum(other_lines.mapped("quantity")))
+            remaining = (allowed_qty or 0.0) - consumed
             return remaining if remaining > 0.0 else 0.0
 
         grouped = {}
@@ -1023,6 +1058,7 @@ class PurchaseRequisition(models.Model):
             }
             boq_items = []
             allowed_qty_by_product = {}
+            delivered_qty_by_product = {}
             for boq_line in work_order.boq_line_ids.sorted(key=lambda line: (line.sequence, line.id)):
                 if boq_line.display_type in ("line_section", "line_note") or not boq_line.product_id:
                     continue
@@ -1033,11 +1069,18 @@ class PurchaseRequisition(models.Model):
                 allowed_qty_by_product[product_key] = (
                     allowed_qty_by_product.get(product_key, 0.0) + (boq_line.qty or 0.0)
                 )
+                delivered_qty_by_product[product_key] = (
+                    delivered_qty_by_product.get(product_key, 0.0) + self._get_boq_line_delivered_qty(boq_line)
+                )
                 boq_items.append((boq_line, cost_center))
 
             requested_qty_by_product = _requested_quantities_by_product(allowed_qty_by_product.keys())
             remaining_qty_by_product = {
-                key: max((allowed_qty or 0.0) - requested_qty_by_product.get(key, 0.0), 0.0)
+                key: max(
+                    (allowed_qty or 0.0)
+                    - max(delivered_qty_by_product.get(key, 0.0), requested_qty_by_product.get(key, 0.0)),
+                    0.0,
+                )
                 for key, allowed_qty in allowed_qty_by_product.items()
             }
             existing_keys = {
@@ -1056,7 +1099,8 @@ class PurchaseRequisition(models.Model):
                 product = boq_line.product_id
                 product_key = (cost_center.id, product.id)
                 remaining_for_product = remaining_qty_by_product.get(product_key, 0.0)
-                quantity = min(boq_line.qty or 0.0, remaining_for_product)
+                line_available = max((boq_line.qty or 0.0) - self._get_boq_line_delivered_qty(boq_line), 0.0)
+                quantity = min(line_available, remaining_for_product)
                 remaining_qty_by_product[product_key] = max(remaining_for_product - quantity, 0.0)
                 if quantity <= 0.0:
                     continue
@@ -1089,7 +1133,12 @@ class PurchaseRequisition(models.Model):
                 else:
                     cost_centers = default_cost_center if len(budget_cost_centers) == 1 else self.env["account.analytic.account"]
                 for cost_center in cost_centers:
-                    remaining_qty = _remaining_quantity(cost_center, sale_line.product_id, sale_line.product_uom_qty or 0.0)
+                    remaining_qty = _remaining_quantity(
+                        cost_center,
+                        sale_line.product_id,
+                        sale_line.product_uom_qty or 0.0,
+                        delivered_qty=sale_line.qty_delivered or 0.0,
+                    )
                     unit_price = sale_line.price_unit or sale_line.product_id.standard_price
                     if "cost_price_unit" in sale_line._fields and sale_line.cost_price_unit:
                         unit_price = sale_line.cost_price_unit
@@ -1122,6 +1171,7 @@ class PurchaseRequisition(models.Model):
         if self.expense_bucket_id.state not in ("validate", "done"):
             raise ValidationError(_("Only validated budgets can be used."))
         self.expense_bucket_id._check_active_for_date(self._budget_usage_date())
+        self._check_work_order_revision_freeze()
 
         line_values = self._prepare_source_product_line_values()
         if not line_values:
@@ -1292,6 +1342,7 @@ class PurchaseRequisition(models.Model):
                         raise UserError(_("Please select a unit of measure on every Budgetary PR line."))
                 continue
             rec._check_selected_budget_active()
+            rec._check_work_order_revision_freeze()
             for line in rec.line_ids:
                 if not line.description:
                     raise UserError(_("Please select a product on every PR line."))
@@ -2693,23 +2744,28 @@ class PurchaseRequisitionLine(models.Model):
                 "allowed_qty": 0.0,
                 "allowed_unit_price": 0.0,
                 "allowed_amount": 0.0,
+                "delivered_qty": 0.0,
                 "boq_lines": boq_lines,
                 "matched_boq_lines": boq_lines,
                 "line_allowed_qty": 0.0,
+                "line_delivered_qty": 0.0,
                 "line_allowed_unit_price": 0.0,
                 "work_order": wo_cc.work_order_id,
                 "section_name": wo_cc.section_name,
             }
 
         matched_boq_lines = self._match_wo_boq_lines(boq_lines)
+        req_model = self.env["purchase.requisition"]
         return {
             "allowed_qty": sum(boq_lines.mapped("qty")),
             "allowed_unit_price": max(boq_lines.mapped("unit_cost") or [0.0]),
             "allowed_amount": sum(boq_lines.mapped("total")),
+            "delivered_qty": sum(req_model._get_boq_line_delivered_qty(l) for l in boq_lines),
             # Caps of the specific Work Order product line(s) this PR line maps to.
             "boq_lines": boq_lines,
             "matched_boq_lines": matched_boq_lines,
             "line_allowed_qty": sum(matched_boq_lines.mapped("qty")),
+            "line_delivered_qty": sum(req_model._get_boq_line_delivered_qty(l) for l in matched_boq_lines),
             "line_allowed_unit_price": max(matched_boq_lines.mapped("unit_cost") or [0.0]),
             "work_order": wo_cc.work_order_id,
             "section_name": wo_cc.section_name,
@@ -2733,6 +2789,7 @@ class PurchaseRequisitionLine(models.Model):
             return {
                 "sale_order": sale_order,
                 "allowed_qty": 0.0,
+                "delivered_qty": 0.0,
                 "allowed_unit_price": 0.0,
                 "allowed_amount": 0.0,
             }
@@ -2751,6 +2808,7 @@ class PurchaseRequisitionLine(models.Model):
             return {
                 "sale_order": sale_order,
                 "allowed_qty": 0.0,
+                "delivered_qty": 0.0,
                 "allowed_unit_price": 0.0,
                 "allowed_amount": 0.0,
             }
@@ -2758,6 +2816,7 @@ class PurchaseRequisitionLine(models.Model):
         return {
             "sale_order": sale_order,
             "allowed_qty": sum(relevant_lines.mapped("product_uom_qty")),
+            "delivered_qty": sum(relevant_lines.mapped("qty_delivered")),
             "allowed_unit_price": max(relevant_lines.mapped("price_unit") or [0.0]),
             "allowed_amount": sum(relevant_lines.mapped("price_subtotal")),
         }
@@ -2825,12 +2884,14 @@ class PurchaseRequisitionLine(models.Model):
 
             this_pr_qty = sum(current_req_lines.filtered(_same_wo_line).mapped("quantity"))
             other_prs_qty = sum(other_pr_lines.filtered(_same_wo_line).mapped("quantity"))
-            total_requested_qty = this_pr_qty + other_prs_qty
+            line_delivered_qty = caps.get("line_delivered_qty", 0.0) if rec.requisition_id.approval != "approved" else 0.0
+            effective_consumed_qty = max(other_prs_qty, line_delivered_qty)
+            total_requested_qty = this_pr_qty + effective_consumed_qty
             if float_compare(total_requested_qty, caps["line_allowed_qty"], precision_digits=qty_digits) > 0:
                 raise ValidationError(_(
                     "Quantity for '%(product)s' (%(wo_line)s) exceeds the Work Order '%(wo)s' quantity "
                     "for cost center '%(cc)s'.\nAllowed: %(allowed)s, This PR: %(this_pr)s, "
-                    "Already requested in other PRs: %(other)s, Remaining: %(remaining)s."
+                    "Already requested in other PRs: %(other)s, Already delivered: %(delivered)s, Remaining: %(remaining)s."
                 ) % {
                     "product": rec.description.display_name,
                     "wo_line": wo_line_label,
@@ -2839,7 +2900,8 @@ class PurchaseRequisitionLine(models.Model):
                     "allowed": round(caps["line_allowed_qty"], qty_digits),
                     "this_pr": round(this_pr_qty, qty_digits),
                     "other": round(other_prs_qty, qty_digits),
-                    "remaining": round(max(caps["line_allowed_qty"] - other_prs_qty, 0.0), qty_digits),
+                    "delivered": round(caps.get("line_delivered_qty", 0.0), qty_digits),
+                    "remaining": round(max(caps["line_allowed_qty"] - effective_consumed_qty, 0.0), qty_digits),
                 })
 
             if float_compare(total_requested_amount, caps["allowed_amount"], precision_digits=2) > 0:
@@ -2885,12 +2947,15 @@ class PurchaseRequisitionLine(models.Model):
                 ("requisition_id.expense_bucket_id", "=", rec.requisition_id.expense_bucket_id.id),
                 ("requisition_id.approval", "in", ("pending", "approved")),
             ])
-            total_requested_qty = current_req_qty + sum(other_pr_lines.mapped("quantity"))
+            other_prs_qty = sum(other_pr_lines.mapped("quantity"))
+            delivered_qty = caps.get("delivered_qty", 0.0) if rec.requisition_id.approval != "approved" else 0.0
+            effective_consumed_qty = max(other_prs_qty, delivered_qty)
+            total_requested_qty = current_req_qty + effective_consumed_qty
             total_requested_amount = current_req_amount + sum(other_pr_lines.mapped("total_price"))
 
             if float_compare(total_requested_qty, caps["allowed_qty"], precision_digits=6) > 0:
                 raise ValidationError(_(
-                    "Requested quantity for '%(product)s' exceeds Sale Order '%(so)s' quantity for cost center '%(cc)s'. Allowed: %(allowed)s, Requested (including other PRs): %(requested)s."
+                    "Requested quantity for '%(product)s' exceeds Sale Order '%(so)s' quantity for cost center '%(cc)s'. Allowed: %(allowed)s, Requested (including other PRs / delivered): %(requested)s."
                 ) % {
                     "product": rec.description.display_name,
                     "so": caps["sale_order"].display_name,

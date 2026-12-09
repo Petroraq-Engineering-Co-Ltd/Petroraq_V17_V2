@@ -81,9 +81,8 @@ class SaleOrder(models.Model):
                 write_vals = {}
                 if bucket.sale_order_id != order:
                     write_vals["sale_order_id"] = order.id
-                if not bucket.source_budget_limit:
+                if write_vals or bucket.source_budget_limit != source_amount:
                     write_vals["source_budget_limit"] = source_amount
-                if write_vals:
                     bucket.write(write_vals)
 
             trading_cc = bucket.crossovered_budget_line[:1].analytic_account_id
@@ -116,6 +115,8 @@ class SaleOrder(models.Model):
                     })
 
     def _remove_trading_expense_bucket(self):
+        if self.env.context.get("skip_remove_trading_bucket"):
+            return
         for order in self:
             if not order.trading_expense_bucket_id:
                 continue
@@ -162,6 +163,24 @@ class SaleOrder(models.Model):
         res = super().action_confirm()
         self.filtered(lambda o: o.inquiry_type == "trading")._ensure_trading_expense_bucket()
         return res
+
+    def action_open_create_pr_wizard(self):
+        self.ensure_one()
+        if not self.env.user.has_group("pr_custom_purchase.group_custom_pr_end_user"):
+            raise UserError(_("Only End Users can create PR from Sale Order."))
+        if self.inquiry_type != "trading" or self.state not in ("sale", "done"):
+            raise UserError(_("PR can only be created from a confirmed Trading Sale Order."))
+        self._ensure_trading_expense_bucket()
+        return {
+            "type": "ir.actions.act_window",
+            "name": _("Create Purchase Requisition"),
+            "res_model": "pr.sale.order.create.pr.wizard",
+            "view_mode": "form",
+            "target": "new",
+            "context": {
+                "default_sale_order_id": self.id,
+            },
+        }
 
     def action_view_expense_bucket(self):
         self.ensure_one()

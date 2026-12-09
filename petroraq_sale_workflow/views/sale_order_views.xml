@@ -107,9 +107,9 @@
                         type="object"
                         string="Revise SO"
                         class="btn-secondary"
-                        invisible="not estimation_id or state != 'sale'"
+                        invisible="state != 'sale'"
                         groups="petroraq_sale_workflow.group_sale_approval_manager,pr_work_order.custom_group_work_order_user"
-                        confirm="This will create a new Estimation revision from this Sales Order's linked Estimation. Continue?"/>
+                        confirm="This will initiate a new revision for this confirmed Sales Order. Continue?"/>
 
                 <!--                <button string="Reset Draft"-->
                 <!--                        type="object"-->

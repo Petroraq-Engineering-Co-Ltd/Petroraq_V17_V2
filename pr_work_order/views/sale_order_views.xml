@@ -24,6 +24,13 @@
                 <field name="inquiry_type" invisible="1"/>
                 <field name="expense_bucket_id" invisible="1"/>
 
+                <button name="action_open_create_pr_wizard"
+                        type="object"
+                        string="Create PR"
+                        class="btn-primary"
+                        invisible="state not in ('sale', 'done') or inquiry_type != 'trading'"
+                        groups="pr_custom_purchase.group_custom_pr_end_user"/>
+
 
                 <!--                <button name="action_create_work_order"-->
                 <!--                        type="object"-->

@@ -30,6 +30,12 @@ class SaleOrderLine(models.Model):
 
     use_manual_cost_price_unit = fields.Boolean(copy=True)
     manual_cost_price_unit = fields.Float(copy=True, digits="Product Price")
+    previous_revision_line_id = fields.Many2one(
+        "sale.order.line",
+        string="Previous Revision Line",
+        copy=False,
+        index=True,
+    )
     cost_price_unit = fields.Float(
         string="Unit Cost",
         compute="_compute_cost_price_unit",

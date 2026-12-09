@@ -425,6 +425,13 @@ class SaleOrder(models.Model):
         synced_untaxed_total = 0.0
         adjustable_product_lines = []
 
+        existing_so = self._find_existing_confirmed_sale_order()
+        old_lines_by_product = {}
+        if existing_so:
+            for old_l in existing_so.order_line.sorted(lambda l: (l.sequence, l.id)):
+                if not old_l.display_type and not old_l.is_downpayment and old_l.product_id:
+                    old_lines_by_product.setdefault(old_l.product_id.id, []).append(old_l.id)
+
         estimation_lines = estimation.line_ids.sorted(lambda line: (line.section_type or "", line.id))
         for section_type, section_label in [
             ("material", _("Material")),
@@ -477,6 +484,8 @@ class SaleOrder(models.Model):
                     "cost_price_unit": unit_cost,
                     "price_unit": price_unit,
                 }
+                if old_lines_by_product.get(estimation_line.product_id.id):
+                    line_vals["previous_revision_line_id"] = old_lines_by_product[estimation_line.product_id.id].pop(0)
                 commands.append((0, 0, line_vals))
                 line_subtotal = currency.round(price_unit * qty) if currency else (price_unit * qty)
                 synced_untaxed_total += line_subtotal
@@ -1251,6 +1260,9 @@ class SaleOrder(models.Model):
                 rounding_tolerance = currency.rounding if currency else 0.01
                 if float_compare(diff, rounding_tolerance, precision_rounding=rounding_tolerance) > 0:
                     raise UserError(_("The quotation total must match the estimation total before submission."))
+            existing_so = order._find_existing_confirmed_sale_order()
+            if existing_so:
+                order._validate_revision_execution_floors(existing_so)
 
         self.write({
             "approval_state": "to_manager",
@@ -1431,29 +1443,131 @@ class SaleOrder(models.Model):
         return self.env["sale.order"]
 
     def _check_can_be_revised(self):
-        """Block revising a confirmed Sales Order that already has active
-        (posted) invoices or deliveries - those represent real downstream
-        processing that a revision must not silently orphan. A cancelled
-        invoice/delivery never actually processed anything, so it is treated
-        the same as draft and does not block."""
+        """Allow revising a confirmed Sales Order even with partial deliveries,
+        posted/downpayment invoices, or active Work Orders, while blocking:
+        1) Orders that are already 100% delivered AND 100% invoiced.
+        2) Parallel conflicting revisions when an open draft quotation revision
+           already exists (unless bypassed during confirmation of that revision).
+        """
         self.ensure_one()
-        active_invoices = self.invoice_ids.filtered(lambda inv: inv.state not in ("draft", "cancel"))
-        if active_invoices:
+        precision_qty = self.env["decimal.precision"].precision_get("Product Unit of Measure")
+        product_lines = self.order_line.filtered(
+            lambda l: not l.display_type and not l.is_downpayment and l.product_id
+        )
+        if product_lines and all(
+            float_compare(l.qty_delivered or 0.0, l.product_uom_qty or 0.0, precision_digits=precision_qty) >= 0
+            and float_compare(l.qty_invoiced or 0.0, l.product_uom_qty or 0.0, precision_digits=precision_qty) >= 0
+            for l in product_lines
+        ):
             raise UserError(_(
-                "%(order)s cannot be revised: it already has posted invoice(s): %(invoices)s."
-            ) % {
-                "order": self.display_name,
-                "invoices": ", ".join(active_invoices.mapped("name")),
-            })
+                "%(order)s cannot be revised: it is already 100%% delivered and invoiced."
+            ) % {"order": self.display_name})
 
-        active_deliveries = self.picking_ids.filtered(lambda picking: picking.state in ("done"))
-        if active_deliveries:
-            raise UserError(_(
-                "%(order)s cannot be revised: it already has posted delivery/deliveries: %(deliveries)s."
-            ) % {
-                "order": self.display_name,
-                "deliveries": ", ".join(active_deliveries.mapped("name")),
-            })
+        if not self.env.context.get("skip_open_revision_check"):
+            open_revs = self.env["sale.order"].with_context(active_test=False).search([
+                ("id", "!=", self.id),
+                ("old_revision_ids", "in", [self.id]),
+                ("state", "in", ("draft", "sent")),
+                ("active", "=", True),
+            ])
+            if open_revs:
+                raise UserError(_(
+                    "%(order)s already has an open quotation revision in progress: %(rev)s."
+                ) % {
+                    "order": self.display_name,
+                    "rev": ", ".join(open_revs.mapped("name")),
+                })
+
+    def _get_committed_pr_qty_by_product(self):
+        """Return {product_id: qty} already requested in pending/approved PRs
+        for this order's Trading budget or active Work Order budget."""
+        self.ensure_one()
+        buckets = self.env["crossovered.budget"]
+        if "trading_expense_bucket_id" in self._fields and self.trading_expense_bucket_id:
+            buckets |= self.trading_expense_bucket_id
+        if "work_order_id" in self._fields and self.work_order_id and self.work_order_id.state != "cancel":
+            if self.work_order_id.expense_bucket_id:
+                buckets |= self.work_order_id.expense_bucket_id
+        if not buckets or "purchase.requisition.line" not in self.env:
+            return {}
+        pr_lines = self.env["purchase.requisition.line"].sudo().search([
+            ("requisition_id.expense_bucket_id", "in", buckets.ids),
+            ("requisition_id.approval", "in", ("pending", "approved")),
+            ("description", "!=", False),
+        ])
+        committed = {}
+        for line in pr_lines:
+            pid = line.description.id
+            committed[pid] = committed.get(pid, 0.0) + (line.quantity or 0.0)
+        return committed
+
+    def _validate_revision_execution_floors(self, existing_so):
+        """Ensure revised quotation lines are not deleted or reduced below
+        already-delivered, already-invoiced, or committed PR quantities."""
+        self.ensure_one()
+        if not existing_so:
+            return
+        precision_qty = self.env["decimal.precision"].precision_get("Product Unit of Measure")
+        committed_pr_by_product = existing_so._get_committed_pr_qty_by_product()
+
+        old_product_lines = existing_so.order_line.filtered(
+            lambda l: not l.display_type and not l.is_downpayment and l.product_id
+        )
+        new_product_lines = self.order_line.filtered(
+            lambda l: not l.display_type and not l.is_downpayment and l.product_id
+        )
+
+        # 1. Per-line floor check when previous_revision_line_id is linked
+        for old_line in old_product_lines:
+            line_floor = max(old_line.qty_delivered or 0.0, old_line.qty_invoiced or 0.0)
+            if float_compare(line_floor, 0.0, precision_digits=precision_qty) <= 0:
+                continue
+            matched_new = new_product_lines.filtered(lambda l: l.previous_revision_line_id.id == old_line.id)
+            if matched_new:
+                new_qty = sum(matched_new.mapped("product_uom_qty"))
+                if float_compare(new_qty, line_floor, precision_digits=precision_qty) < 0:
+                    raise ValidationError(_(
+                        "Cannot reduce '%(product)s' quantity to %(new_qty)s: "
+                        "%(delivered)s already delivered and %(invoiced)s already invoiced."
+                    ) % {
+                        "product": old_line.product_id.display_name,
+                        "new_qty": new_qty,
+                        "delivered": old_line.qty_delivered or 0.0,
+                        "invoiced": old_line.qty_invoiced or 0.0,
+                    })
+
+        # 2. Aggregate per-product floor check (covers deletions & PR commitments)
+        old_by_product = {}
+        for old_line in old_product_lines:
+            pid = old_line.product_id.id
+            entry = old_by_product.setdefault(pid, {"product": old_line.product_id, "delivered": 0.0, "invoiced": 0.0})
+            entry["delivered"] += old_line.qty_delivered or 0.0
+            entry["invoiced"] += old_line.qty_invoiced or 0.0
+
+        new_qty_by_product = {}
+        for new_line in new_product_lines:
+            pid = new_line.product_id.id
+            new_qty_by_product[pid] = new_qty_by_product.get(pid, 0.0) + (new_line.product_uom_qty or 0.0)
+
+        for pid, info in old_by_product.items():
+            pr_qty = committed_pr_by_product.get(pid, 0.0)
+            floor_qty = max(info["delivered"], info["invoiced"], pr_qty)
+            if float_compare(floor_qty, 0.0, precision_digits=precision_qty) <= 0:
+                continue
+            new_qty = new_qty_by_product.get(pid, 0.0)
+            if float_compare(new_qty, floor_qty, precision_digits=precision_qty) < 0:
+                raise ValidationError(_(
+                    "Cannot delete or reduce '%(product)s' below %(floor)s "
+                    "(Delivered: %(delivered)s, Invoiced: %(invoiced)s, Committed PR: %(pr)s). "
+                    "Revised quantity: %(new_qty)s."
+                ) % {
+                    "product": info["product"].display_name,
+                    "floor": floor_qty,
+                    "delivered": info["delivered"],
+                    "invoiced": info["invoiced"],
+                    "pr": pr_qty,
+                    "new_qty": new_qty,
+                })
 
     def _cancel_draft_work_orders(self):
         """When an SO revision is created or confirmed, any work order associated
@@ -1490,24 +1604,115 @@ class SaleOrder(models.Model):
             ):
                 order.estimation_id.with_context(allow_estimation_write=True).work_order_id = False
 
-    def action_revise_so(self):
-        """Create an Estimation revision for this confirmed Sales Order.
+    def _create_direct_quotation_revision(self):
+        """Create a draft quotation revision directly from a confirmed SO that has
+        no linked Estimation (e.g. direct Trading Sale Order), keeping the
+        confirmed SO active until the revision is approved and confirmed."""
+        self.ensure_one()
+        company = self.company_id or self.env.company
+        base_sq_name = False
+        if self.unrevisioned_name and "-SQ-" in self.unrevisioned_name:
+            base_sq_name = re.sub(r"-R\d+$", "", self.unrevisioned_name)
+        elif self.origin:
+            sq_matches = re.findall(r"[A-Za-z0-9_-]*-SQ-[A-Za-z0-9_]+", self.origin)
+            if sq_matches:
+                base_sq_name = re.sub(r"-R\d+$", "", sq_matches[0])
+        if not base_sq_name:
+            base_sq_name = re.sub(r"-R\d+$", "", (self.name or "").replace("-SO-", "-SQ-"))
 
-        Only the Estimation is revised here - the user reviews/edits it and
-        creates the Quotation revision themselves ("Revise Quotation" on the
-        Estimation) when ready, matching the Estimation-driven revision flow
-        used everywhere else in this module.
+        next_sq_rev = (self.revision_number or 0) + 1
+        existing_sq = self.env["sale.order"].with_context(active_test=False).search([
+            ("unrevisioned_name", "=", base_sq_name),
+            ("company_id", "=", company.id),
+        ], order="revision_number desc", limit=1)
+        if existing_sq and (existing_sq.revision_number or 0) >= next_sq_rev:
+            next_sq_rev = existing_sq.revision_number + 1
+        new_sq_name = "%s-R%d" % (base_sq_name, next_sq_rev)
+
+        line_commands = []
+        for line in self.order_line.sorted(lambda l: (l.sequence, l.id)):
+            if line.is_downpayment:
+                continue
+            line_vals = {
+                "sequence": line.sequence,
+                "display_type": line.display_type,
+                "name": line.name,
+                "product_id": line.product_id.id if line.product_id else False,
+                "product_uom_qty": line.product_uom_qty,
+                "product_uom": line.product_uom.id if line.product_uom else False,
+                "price_unit": line.price_unit,
+                "discount": line.discount,
+                "tax_id": [(6, 0, line.tax_id.ids)],
+                "analytic_distribution": line.analytic_distribution,
+                "previous_revision_line_id": line.id,
+            }
+            if "cost_price_unit" in line._fields:
+                line_vals["use_manual_cost_price_unit"] = line.use_manual_cost_price_unit
+                line_vals["manual_cost_price_unit"] = line.manual_cost_price_unit
+                line_vals["cost_price_unit"] = line.cost_price_unit
+            line_commands.append((0, 0, line_vals))
+
+        quotation_vals = {
+            "name": new_sq_name,
+            "unrevisioned_name": base_sq_name,
+            "revision_number": next_sq_rev,
+            "partner_id": self.partner_id.id,
+            "partner_invoice_id": self.partner_invoice_id.id,
+            "partner_shipping_id": self.partner_shipping_id.id,
+            "company_id": company.id,
+            "currency_id": self.currency_id.id,
+            "inquiry_type": self.inquiry_type,
+            "payment_term_id": self.payment_term_id.id if self.payment_term_id else False,
+            "order_inquiry_id": self.order_inquiry_id.id if "order_inquiry_id" in self._fields and self.order_inquiry_id else False,
+            "overhead_percent": self.overhead_percent,
+            "risk_percent": self.risk_percent,
+            "profit_percent": self.profit_percent,
+            "note": self.note,
+            "po_number": self.po_number,
+            "po_date": self.po_date,
+            "state": "draft",
+            "approval_state": "draft",
+            "confirmation_approval_state": "not_requested",
+            "old_revision_ids": [(4, self.id)],
+            "work_order_id": False,
+            "order_line": line_commands,
+        }
+        new_quotation = self.env["sale.order"].with_company(company).with_context(
+            preserve_quotation_revision_name=True,
+            skip_sync_price_unit=True,
+        ).create(quotation_vals)
+
+        new_quotation.message_post(body=_(
+            "Created as direct quotation revision %(new)s from confirmed Sales Order %(old)s."
+        ) % {"new": new_quotation.name, "old": self.name})
+        self.message_post(body=_(
+            "Quotation revision %(new)s was initiated directly from this Sales Order."
+        ) % {"new": new_quotation.name})
+
+        return {
+            "type": "ir.actions.act_window",
+            "name": _("Quotation Revision"),
+            "res_model": "sale.order",
+            "res_id": new_quotation.id,
+            "view_mode": "form",
+            "target": "current",
+        }
+
+    def action_revise_so(self):
+        """Initiate a revision for this confirmed Sales Order.
+
+        If linked to an Estimation, revises the Estimation (EST-R1 -> SQ-R1 -> SO-R1).
+        Otherwise (e.g. direct Trading SO), creates a draft quotation revision directly.
         """
         self.ensure_one()
         if self.state != "sale":
             raise UserError(_("Only a confirmed Sales Order can be revised."))
-        estimation = self.estimation_id
-        if not estimation:
-            raise UserError(_("This Sales Order has no linked Estimation to revise."))
         self._check_can_be_revised()
         self._cancel_draft_work_orders()
 
-        return estimation.create_revision()
+        if self.estimation_id:
+            return self.estimation_id.create_revision()
+        return self._create_direct_quotation_revision()
 
     def _prepare_confirmed_so_data(self):
         self.ensure_one()
@@ -1557,7 +1762,7 @@ class SaleOrder(models.Model):
         }
         if existing_so.unrevisioned_name != base_so_name:
             existing_so_write["unrevisioned_name"] = base_so_name
-        existing_so.write(existing_so_write)
+        existing_so.with_context(skip_remove_trading_bucket=True).write(existing_so_write)
 
         existing_so.with_context(active_test=False).old_revision_ids.write({
             "current_revision_id": self.id,
@@ -1587,6 +1792,101 @@ class SaleOrder(models.Model):
         vals.update(transfer_vals)
         return vals
 
+    def _build_revision_line_map(self, existing_so):
+        """Map old_line -> new_line deterministically using previous_revision_line_id,
+        falling back to ordered product_id matching."""
+        self.ensure_one()
+        line_map = {}
+        old_lines = existing_so.order_line.filtered(
+            lambda l: not l.display_type and not l.is_downpayment and l.product_id
+        ).sorted(lambda l: (l.sequence, l.id))
+        new_lines = self.order_line.filtered(
+            lambda l: not l.display_type and not l.is_downpayment and l.product_id
+        ).sorted(lambda l: (l.sequence, l.id))
+
+        used_new_ids = set()
+        for new_line in new_lines:
+            if new_line.previous_revision_line_id and new_line.previous_revision_line_id in old_lines:
+                old_line = new_line.previous_revision_line_id
+                if old_line not in line_map:
+                    line_map[old_line] = new_line
+                    used_new_ids.add(new_line.id)
+
+        remaining_new_by_product = {}
+        for new_line in new_lines:
+            if new_line.id not in used_new_ids:
+                remaining_new_by_product.setdefault(new_line.product_id.id, []).append(new_line)
+
+        for old_line in old_lines:
+            if old_line in line_map:
+                continue
+            candidates = remaining_new_by_product.get(old_line.product_id.id) or []
+            if candidates:
+                line_map[old_line] = candidates.pop(0)
+            else:
+                # Fallback if product was consolidated onto an already-mapped new line
+                same_prod_new = new_lines.filtered(lambda l: l.product_id.id == old_line.product_id.id)[:1]
+                if same_prod_new:
+                    line_map[old_line] = same_prod_new
+        return line_map
+
+    def _carry_over_execution_from_previous_so(self, existing_so):
+        """Cancel open backorders on existing_so and re-link done deliveries and
+        invoices onto this revision BEFORE super().action_confirm() runs stock rules,
+        so Odoo generates deliveries strictly for the remaining delta quantity."""
+        self.ensure_one()
+        line_map = self._build_revision_line_map(existing_so)
+
+        # 1. Cancel open/undone pickings on the superseded SO
+        open_pickings = existing_so.picking_ids.filtered(lambda p: p.state not in ("done", "cancel"))
+        if open_pickings:
+            open_pickings.sudo().action_cancel()
+
+        # 2. Re-link done pickings & moves to this revision
+        done_pickings = existing_so.picking_ids.filtered(lambda p: p.state == "done")
+        for picking in done_pickings:
+            picking.sudo().write({"sale_id": self.id})
+            for move in picking.move_ids:
+                if move.sale_line_id and move.sale_line_id in line_map:
+                    move.sudo().write({"sale_line_id": line_map[move.sale_line_id].id})
+
+        # 3. Re-link regular invoice lines
+        for old_line, new_line in line_map.items():
+            if old_line.invoice_lines:
+                old_line.invoice_lines.sudo().write({
+                    "sale_line_ids": [(3, old_line.id), (4, new_line.id)],
+                })
+
+        # 4. Carry over downpayment lines & their invoice links
+        dp_old_lines = existing_so.order_line.filtered(lambda l: l.is_downpayment and l.invoice_lines)
+        for old_dp in dp_old_lines:
+            dp_vals = {
+                "order_id": self.id,
+                "sequence": old_dp.sequence,
+                "display_type": old_dp.display_type,
+                "name": old_dp.name,
+                "product_id": old_dp.product_id.id if old_dp.product_id else False,
+                "product_uom_qty": 0.0,
+                "product_uom": old_dp.product_uom.id if old_dp.product_uom else False,
+                "price_unit": old_dp.price_unit,
+                "tax_id": [(6, 0, old_dp.tax_id.ids)],
+                "is_downpayment": True,
+                "previous_revision_line_id": old_dp.id,
+            }
+            new_dp = self.env["sale.order.line"].with_context(
+                skip_sync_price_unit=True,
+                skip_confirmation_approval_reset=True,
+            ).sudo().create(dp_vals)
+            old_dp.invoice_lines.sudo().write({
+                "sale_line_ids": [(3, old_dp.id), (4, new_dp.id)],
+            })
+            if "dp_source_sale_line_id" in old_dp.invoice_lines._fields:
+                dp_src_lines = old_dp.invoice_lines.filtered(lambda invl: invl.dp_source_sale_line_id == old_dp)
+                if dp_src_lines:
+                    dp_src_lines.sudo().write({"dp_source_sale_line_id": new_dp.id})
+
+        self.order_line.invalidate_recordset(["qty_delivered", "qty_invoiced", "move_ids", "invoice_lines"])
+
     def action_confirm(self):
         for order in self:
             if not order.order_line:
@@ -1605,6 +1905,14 @@ class SaleOrder(models.Model):
                 raise ValidationError(_("Please enter the Terms & Conditions before confirming the Sales Order."))
 
         existing_so_by_order = {order.id: order._find_existing_confirmed_sale_order() for order in self}
+        previous_wo_by_order = {}
+        for order in self:
+            existing_so = existing_so_by_order.get(order.id)
+            if existing_so:
+                order._validate_revision_execution_floors(existing_so)
+                if "work_order_id" in existing_so._fields and existing_so.work_order_id:
+                    previous_wo_by_order[order.id] = existing_so.work_order_id
+                order._carry_over_execution_from_previous_so(existing_so)
 
         locked_orders = self.filtered("locked")
         if locked_orders:
@@ -1612,7 +1920,8 @@ class SaleOrder(models.Model):
 
         try:
             res = super(SaleOrder, self.with_context(
-                skip_confirmation_approval_reset=True
+                skip_confirmation_approval_reset=True,
+                skip_open_revision_check=True,
             )).action_confirm()
         finally:
             if locked_orders:
@@ -1627,7 +1936,10 @@ class SaleOrder(models.Model):
                         "old": existing_so.name,
                     }
                 )
-                if order.work_order_id:
+                prev_wo = previous_wo_by_order.get(order.id)
+                if prev_wo and prev_wo.state not in ("draft", "cancel", "done") and hasattr(prev_wo, "_create_revision_for_sale_order"):
+                    prev_wo._create_revision_for_sale_order(order)
+                elif order.work_order_id:
                     try:
                         order._sync_work_order_from_quotation(order.work_order_id)
                     except Exception:

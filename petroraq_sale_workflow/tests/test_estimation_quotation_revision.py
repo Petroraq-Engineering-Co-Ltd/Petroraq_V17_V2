@@ -294,14 +294,14 @@ class TestEstimationQuotationRevision(TransactionCase):
         self._prepare_confirmable_quotation(revised_quotation)
         return revised_quotation
 
-    def test_revision_blocked_by_posted_invoice(self):
+    def test_revision_blocked_when_fully_delivered_and_invoiced(self):
         quotation = self._prepare_confirmable_quotation()
         quotation.action_confirm()
+        for line in quotation.order_line.filtered(lambda l: not l.display_type and not l.is_downpayment):
+            line.write({"qty_delivered": line.product_uom_qty})
         invoice = quotation._create_invoices()
         invoice.action_post()
 
-        # Blocked immediately when "Revise Quotation" is clicked on the
-        # Estimation - before any draft quotation revision is even created.
         with self.assertRaises(UserError):
             self._revise_via_estimation(quotation)
 
@@ -328,21 +328,21 @@ class TestEstimationQuotationRevision(TransactionCase):
         revised_quotation.action_confirm()
         self.assertEqual(revised_quotation.state, "sale")
 
-    def test_revision_blocked_by_active_delivery(self):
+    def test_revision_allowed_with_partial_delivery(self):
         quotation = self._prepare_confirmable_quotation()
+        quotation.order_line[0].write({"product_uom_qty": 10.0})
         quotation.action_confirm()
-        picking_type = self.env["stock.picking.type"].search([("code", "=", "outgoing")], limit=1)
-        picking = self.env["stock.picking"].create({
-            "sale_id": quotation.id,
-            "partner_id": self.partner.id,
-            "picking_type_id": picking_type.id,
-            "location_id": picking_type.default_location_src_id.id,
-            "location_dest_id": picking_type.default_location_dest_id.id,
-        })
-        picking.write({"state": "confirmed"})
+        picking = quotation.picking_ids.filtered(lambda p: p.state not in ("done", "cancel"))[:1]
+        if picking:
+            for move in picking.move_ids:
+                move.quantity = 4.0
+            picking.with_context(skip_backorder=True).button_validate()
 
-        with self.assertRaises(UserError):
-            self._revise_via_estimation(quotation)
+        revised_quotation = self._revise_via_estimation(quotation)
+        revised_quotation.order_line[0].write({"product_uom_qty": 12.0})
+        revised_quotation.action_confirm()
+        self.assertEqual(revised_quotation.state, "sale")
+        self.assertEqual(revised_quotation.order_line[0].qty_delivered, 4.0)
 
     def test_revision_allowed_with_draft_delivery(self):
         quotation = self._prepare_confirmable_quotation()
@@ -360,11 +360,13 @@ class TestEstimationQuotationRevision(TransactionCase):
         revised_quotation.action_confirm()
         self.assertEqual(revised_quotation.state, "sale")
 
-    def test_estimation_revision_blocked_by_posted_invoice_via_create_revision_button(self):
+    def test_estimation_revision_blocked_when_fully_delivered_and_invoiced(self):
         """The "New Revision" button on the Estimation form (create_revision)
-        must also be blocked, not just the lower-level copy_revision_with_context."""
+        must be blocked when the linked SO is 100% delivered and invoiced."""
         quotation = self._prepare_confirmable_quotation()
         quotation.action_confirm()
+        for line in quotation.order_line.filtered(lambda l: not l.display_type and not l.is_downpayment):
+            line.write({"qty_delivered": line.product_uom_qty})
         invoice = quotation._create_invoices()
         invoice.action_post()
 
@@ -763,6 +765,107 @@ class TestEstimationQuotationRevision(TransactionCase):
         so_untaxed = currency.round(quotation.amount_untaxed)
         self.assertEqual(float_compare(est_total, so_untaxed, precision_rounding=currency.rounding), 0)
         self.assertEqual(float_compare(est_total, quotation.amount_to_invoice, precision_rounding=currency.rounding), 0)
+
+    def test_partial_delivery_carryover_delta_and_floor_guard(self):
+        storable = self.env["product.product"].create({
+            "name": "Storable Revision Product",
+            "detailed_type": "product",
+            "list_price": 100.0,
+            "standard_price": 50.0,
+        })
+        quotation = self._prepare_confirmable_quotation()
+        quotation.order_line[0].write({
+            "product_id": storable.id,
+            "name": storable.display_name,
+            "product_uom_qty": 10.0,
+        })
+        quotation.action_confirm()
+
+        # Deliver 4 units, leaving a backorder for 6 units
+        picking = quotation.picking_ids.filtered(lambda p: p.state not in ("done", "cancel"))[:1]
+        self.assertTrue(picking)
+        for move in picking.move_ids:
+            move.quantity = 4.0
+        picking.button_validate()
+        backorder_wizard = self.env["stock.backorder.confirmation"].create({"pick_ids": [(4, picking.id)]})
+        backorder_wizard.process()
+
+        open_bo = quotation.picking_ids.filtered(lambda p: p.state not in ("done", "cancel"))
+        self.assertEqual(len(open_bo), 1)
+        self.assertEqual(sum(open_bo.move_ids.mapped("product_uom_qty")), 6.0)
+
+        # Direct Trading SO revision
+        rev_action = quotation.action_revise_so()
+        revised_sq = self.env["sale.order"].browse(rev_action["res_id"])
+        self._prepare_confirmable_quotation(revised_sq)
+
+        # Reducing qty below delivered (4) must raise ValidationError
+        revised_sq.order_line[0].write({"product_uom_qty": 3.0})
+        with self.assertRaises(ValidationError):
+            revised_sq.action_confirm()
+
+        # Increasing qty to 12 must cancel old open backorder (6), carry over done (4), and create new open picking for 8
+        revised_sq.order_line[0].write({"product_uom_qty": 12.0})
+        revised_sq.action_confirm()
+
+        self.assertEqual(open_bo.state, "cancel")
+        self.assertEqual(revised_sq.order_line[0].qty_delivered, 4.0)
+        new_open = revised_sq.picking_ids.filtered(lambda p: p.state not in ("done", "cancel"))
+        self.assertEqual(len(new_open), 1)
+        self.assertEqual(sum(new_open.move_ids.mapped("product_uom_qty")), 8.0)
+
+    def test_confirmed_so_revision_spawns_wo_revision_and_transfers_bucket(self):
+        quotation = self._prepare_confirmable_quotation()
+        quotation.write({"inquiry_type": "construction"})
+        quotation.order_line[0].write({"product_uom_qty": 10.0})
+        quotation.action_confirm()
+
+        wo_action = quotation.action_create_work_order()
+        wo = self.env["pr.work.order"].browse(wo_action["res_id"])
+        wo.write({"state": "approved"})
+        wo._ensure_project_expense_bucket(sync_budget=True)
+        bucket = wo.expense_bucket_id
+        bucket.sudo().write({"state": "validate"})
+        cc = wo.cost_center_ids[:1].analytic_account_id
+
+        # Create an approved PR for 4 units on WO-001
+        pr1 = self.env["purchase.requisition"].create({
+            "pr_type": "pr",
+            "expense_bucket_id": bucket.id,
+            "expense_scope": "project",
+            "line_ids": [(0, 0, {
+                "description": quotation.order_line[0].product_id.id,
+                "cost_center_id": cc.id,
+                "quantity": 4.0,
+                "unit": quotation.order_line[0].product_id.uom_id.name,
+                "unit_price": quotation.order_line[0].cost_price_unit or 10.0,
+            })],
+        })
+        pr1.write({"approval": "approved"})
+
+        # Revise SO to 12 units
+        rev_action = quotation.action_revise_so()
+        revised_sq = self.env["sale.order"].browse(rev_action["res_id"])
+        self._prepare_confirmable_quotation(revised_sq)
+        revised_sq.order_line[0].write({"product_uom_qty": 12.0})
+        revised_sq.action_confirm()
+
+        # Draft WO-R1 should be auto-created and linked to revised_sq
+        wo_r1 = revised_sq.work_order_id
+        self.assertTrue(wo_r1)
+        self.assertNotEqual(wo_r1.id, wo.id)
+        self.assertEqual(wo_r1.state, "draft")
+        self.assertEqual(wo_r1.previous_revision_id, wo)
+
+        # Approve WO-R1 -> bucket & PR1 transfer to WO-R1 and WO-001 is cancelled
+        wo_r1.write({"state": "final_approval"})
+        wo_r1.action_final_approve()
+
+        self.assertEqual(wo.state, "cancel")
+        self.assertFalse(wo.expense_bucket_id)
+        self.assertEqual(wo_r1.expense_bucket_id, bucket)
+        self.assertEqual(bucket.work_order_id, wo_r1)
+        self.assertEqual(pr1.expense_bucket_id, bucket)
 
 
 

@@ -769,12 +769,208 @@ class PRWorkOrder(models.Model):
 
         return (other_wos - self).filtered(lambda w: w.exists())
 
+    def _has_pending_revision(self):
+        self.ensure_one()
+        other_wos = self._get_other_work_orders_in_chain()
+        pending = other_wos.filtered(
+            lambda w: (w.revision_number or 0) > (self.revision_number or 0)
+            and w.state in ("draft", "ops_approval", "acc_approval", "final_approval")
+        )
+        return pending.sorted(key=lambda w: (w.revision_number or 0, w.id))[-1] if pending else False
+
+    def _create_revision_for_sale_order(self, new_sale_order):
+        """Create a draft Work Order revision synced to a revised confirmed Sale Order.
+
+        Reuses existing cost-center analytic accounts for matching sections so that
+        historical PRs, POs, and vendor bills remain linked when this revision is
+        approved and takes over the expense bucket.
+        """
+        self.ensure_one()
+        new_name, base_name, next_rev = self._compute_next_work_order_name(
+            sale_order=new_sale_order,
+            company=self.company_id,
+        )
+        contract_amount = (
+            new_sale_order.final_grand_total
+            if "final_grand_total" in new_sale_order._fields and new_sale_order.final_grand_total
+            else new_sale_order.amount_total
+        )
+        wo_vals = {
+            "name": new_name,
+            "unrevisioned_name": base_name,
+            "revision_number": next_rev,
+            "previous_revision_id": self.id,
+            "company_id": self.company_id.id,
+            "sale_order_id": new_sale_order.id,
+            "partner_id": new_sale_order.partner_id.id,
+            "project_id": self.project_id.id if self.project_id else (new_sale_order.project_id.id if new_sale_order.project_id else False),
+            "analytic_account_id": self.analytic_account_id.id if self.analytic_account_id else (new_sale_order.analytic_account_id.id if new_sale_order.analytic_account_id else False),
+            "contract_amount": contract_amount,
+            "state": "draft",
+            "expense_bucket_id": False,
+        }
+        new_wo = self.env["pr.work.order"].sudo().create(wo_vals)
+
+        # Reuse existing analytic accounts by section name; create only for new sections.
+        existing_cc_by_section = {
+            cc.section_name: cc.analytic_account_id
+            for cc in self.cost_center_ids.filtered("analytic_account_id")
+            if cc.section_name
+        }
+        section_amounts = (
+            new_sale_order._get_quotation_section_amounts()
+            if hasattr(new_sale_order, "_get_quotation_section_amounts")
+            else {}
+        )
+        if not section_amounts:
+            current_section = False
+            for line in new_sale_order.order_line.sorted(lambda l: (l.sequence, l.id)):
+                if line.display_type == "line_section":
+                    current_section = line.name
+                    section_amounts.setdefault(current_section, 0.0)
+                elif not line.display_type and not line.is_downpayment and line.product_id:
+                    sec = current_section or _("General")
+                    cost = line.cost_price_unit if "cost_price_unit" in line._fields and line.cost_price_unit else line.price_unit
+                    section_amounts[sec] = section_amounts.get(sec, 0.0) + (cost or 0.0) * (line.product_uom_qty or 0.0)
+
+        analytic_model = self.env["account.analytic.account"].sudo()
+        wo_cc_model = self.env["pr.work.order.cost.center"].sudo()
+        analytic_plan = self.env.ref("pr_account.pr_account_analytic_plan_our_project", raise_if_not_found=False)
+
+        for section_name, amount in section_amounts.items():
+            analytic = existing_cc_by_section.get(section_name)
+            if not analytic:
+                analytic_vals = {
+                    "name": new_wo._format_section_cost_center_name(section_name),
+                    "company_id": self.company_id.id,
+                    "partner_id": new_sale_order.partner_id.id,
+                }
+                if analytic_plan and "plan_id" in analytic_model._fields:
+                    analytic_vals["plan_id"] = analytic_plan.id
+                if "budget_type" in analytic_model._fields:
+                    analytic_vals["budget_type"] = "capex"
+                if "budget_allowance" in analytic_model._fields:
+                    analytic_vals["budget_allowance"] = amount
+                analytic = analytic_model.create(analytic_vals)
+            elif "budget_allowance" in analytic._fields:
+                analytic.sudo().write({"budget_allowance": amount})
+
+            wo_cc_model.create({
+                "work_order_id": new_wo.id,
+                "section_name": section_name,
+                "analytic_account_id": analytic.id,
+                "partner_id": new_sale_order.partner_id.id,
+            })
+
+        # Populate BOQ lines from the revised Sale Order
+        if hasattr(new_sale_order, "_prepare_work_order_boq_lines_from_quotation"):
+            boq_vals_list = new_sale_order._prepare_work_order_boq_lines_from_quotation()
+        else:
+            boq_vals_list = []
+            current_section = False
+            for line in new_sale_order.order_line.sorted(lambda l: (l.sequence, l.id)):
+                if line.display_type == "line_section":
+                    current_section = line.name
+                    boq_vals_list.append({
+                        "display_type": "line_section",
+                        "name": line.name,
+                        "section_name": current_section,
+                    })
+                elif line.display_type == "line_note":
+                    boq_vals_list.append({
+                        "display_type": "line_note",
+                        "name": line.name,
+                        "section_name": current_section or _("General"),
+                    })
+                elif not line.is_downpayment and line.product_id:
+                    cost = line.cost_price_unit if "cost_price_unit" in line._fields and line.cost_price_unit else line.price_unit
+                    boq_vals_list.append({
+                        "display_type": "product",
+                        "name": line.name or line.product_id.display_name,
+                        "product_id": line.product_id.id,
+                        "uom_id": (line.product_uom or line.product_id.uom_id).id,
+                        "qty": line.product_uom_qty,
+                        "unit_cost": cost or 0.0,
+                        "section_name": current_section or _("General"),
+                        "sale_order_line_id": line.id,
+                    })
+
+        for seq, boq_vals in enumerate(boq_vals_list, start=1):
+            boq_vals["work_order_id"] = new_wo.id
+            boq_vals.setdefault("sequence", seq * 10)
+            self.env["pr.work.order.boq"].sudo().create(boq_vals)
+
+        new_sale_order.sudo().write({"work_order_id": new_wo.id})
+        self.message_post(body=_(
+            "Draft Work Order revision %(new)s created from Sales Order revision %(so)s."
+        ) % {"new": new_wo.name, "so": new_sale_order.name})
+        new_wo.message_post(body=_(
+            "Created as revision %(new)s of %(orig)s for Sales Order %(so)s."
+        ) % {"new": new_wo.name, "orig": self.name, "so": new_sale_order.name})
+        return new_wo
+
     def _cancel_other_work_order_revisions(self):
         self.ensure_one()
         other_wos = self._get_other_work_orders_in_chain()
         to_cancel = other_wos.filtered(lambda w: w.state not in ("cancel", "done"))
         if not to_cancel:
             return
+
+        # Transfer expense bucket, pickings, moves, bills, tasks, and analytic lines
+        # from the superseded active Work Order(s) to this newly approved revision.
+        boq_by_key = {
+            (b.section_name or "", b.product_id.id): b
+            for b in self.boq_line_ids
+            if b.display_type not in ("line_section", "line_note") and b.product_id
+        }
+        boq_by_product = {
+            b.product_id.id: b
+            for b in self.boq_line_ids
+            if b.display_type not in ("line_section", "line_note") and b.product_id
+        }
+
+        for old_wo in to_cancel.sorted(key=lambda w: (w.revision_number or 0, w.id)):
+            old_bucket = old_wo.expense_bucket_id.sudo() if old_wo.expense_bucket_id else False
+            if old_bucket:
+                current_bucket = self.expense_bucket_id.sudo() if self.expense_bucket_id else False
+                if current_bucket and current_bucket != old_bucket:
+                    has_pr = (
+                        self.env["purchase.requisition"].sudo().search_count([("expense_bucket_id", "=", current_bucket.id)])
+                        or self.env["custom.pr"].sudo().search_count([("expense_bucket_id", "=", current_bucket.id)])
+                    )
+                    if not has_pr:
+                        self.sudo().write({"expense_bucket_id": False})
+                        current_bucket.unlink()
+                        current_bucket = False
+                if not current_bucket:
+                    old_wo.sudo().write({"expense_bucket_id": False})
+                    old_bucket.write({"work_order_id": self.id})
+                    self.sudo().write({"expense_bucket_id": old_bucket.id})
+
+            # Re-link stock pickings & moves
+            self.env["stock.picking"].sudo().search([("work_order_id", "=", old_wo.id)]).write({"work_order_id": self.id})
+            for move in self.env["stock.move"].sudo().search([("work_order_id", "=", old_wo.id)]):
+                move_vals = {"work_order_id": self.id}
+                if move.work_order_boq_line_id:
+                    old_boq = move.work_order_boq_line_id
+                    new_boq = (
+                        boq_by_key.get((old_boq.section_name or "", old_boq.product_id.id))
+                        or boq_by_product.get(old_boq.product_id.id)
+                    )
+                    if new_boq:
+                        move_vals["work_order_boq_line_id"] = new_boq.id
+                move.write(move_vals)
+
+            # Re-link accounting moves, analytic lines, tasks, and labour
+            self.env["account.move"].sudo().search([("work_order_id", "=", old_wo.id)]).write({"work_order_id": self.id})
+            self.env["account.analytic.line"].sudo().search([("work_order_id", "=", old_wo.id)]).write({"work_order_id": self.id})
+            self.env["project.task"].sudo().search([("work_order_id", "=", old_wo.id)]).write({"work_order_id": self.id})
+            self.env["pr.work.order.labour"].sudo().search([("work_order_id", "=", old_wo.id)]).write({"work_order_id": self.id})
+
+        if self.expense_bucket_id:
+            self._ensure_project_expense_bucket(sync_budget=True)
+            if self.state == "approved":
+                self._sync_work_order_budget_state("md_approved")
 
         to_cancel.with_context(cancelling_other_work_orders=True).write({"state": "cancel"})
         for wo in to_cancel:
