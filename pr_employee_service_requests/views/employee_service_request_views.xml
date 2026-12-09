@@ -1253,4 +1253,54 @@
             </xpath>
         </field>
     </record>
+
+    <record id="view_budget_form_inherit_eprs" model="ir.ui.view">
+        <field name="name">budget.form.inherit.eprs</field>
+        <field name="model">crossovered.budget</field>
+        <field name="inherit_id" ref="pr_custom_purchase.view_budget_form_inherit_expense_type"/>
+        <field name="arch" type="xml">
+            <xpath expr="//div[@name='button_box']" position="inside">
+                <field name="epr_count" invisible="1"/>
+                <button class="oe_stat_button"
+                        name="action_view_budget_eprs"
+                        type="object"
+                        icon="fa-money"
+                        invisible="epr_count == 0">
+                    <field name="epr_count" widget="statinfo" string="EPRs"/>
+                </button>
+            </xpath>
+            <xpath expr="//notebook" position="inside">
+                <page string="Employee Payment Requests" name="related_eprs">
+                    <field name="employee_payment_request_ids" nolabel="1" readonly="1">
+                        <tree create="0" delete="0">
+                            <field name="name"/>
+                            <field name="request_date"/>
+                            <field name="employee_id"/>
+                            <field name="cost_center_id"/>
+                            <field name="service_request_id" optional="show"/>
+                            <field name="transfer_type" optional="show"/>
+                            <field name="cash_payment_id" optional="show"/>
+                            <field name="bank_payment_id" optional="show"/>
+                            <field name="total_amount" sum="Total" widget="monetary"/>
+                            <field name="currency_id" column_invisible="1"/>
+                            <field name="state" widget="badge"
+                                   decoration-success="state == 'voucher_created'"
+                                   decoration-warning="state == 'requested'"/>
+                        </tree>
+                    </field>
+                </page>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="view_budget_tree_inherit_eprs" model="ir.ui.view">
+        <field name="name">budget.tree.inherit.eprs</field>
+        <field name="model">crossovered.budget</field>
+        <field name="inherit_id" ref="pr_custom_purchase.view_budget_tree_inherit_expense_type"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='purchase_order_count']" position="after">
+                <field name="epr_count" optional="hide" string="EPRs"/>
+            </xpath>
+        </field>
+    </record>
 </odoo>
