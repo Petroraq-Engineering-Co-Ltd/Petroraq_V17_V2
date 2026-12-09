@@ -147,18 +147,34 @@ class PrBudgetReportWizard(models.TransientModel):
                 po_spent += line_spent
                 po_ids.add(order.id)
 
+        def _build_budget_voucher_line_domain(parent_model_name, parent_field_name, budget_id):
+            domain = [
+                ("%s.state" % parent_field_name, "in", ["submit", "finance_approve", "posted"]),
+                ("analytic_distribution", "!=", False),
+            ]
+            parent_fields = self.env[parent_model_name]._fields if parent_model_name in self.env else {}
+            if "employee_payment_request_id" in parent_fields:
+                domain += [
+                    "|",
+                    ("%s.purchase_requisition_id.expense_bucket_id" % parent_field_name, "=", budget_id),
+                    ("%s.employee_payment_request_id.expense_bucket_id" % parent_field_name, "=", budget_id),
+                ]
+            else:
+                domain.append(
+                    ("%s.purchase_requisition_id.expense_bucket_id" % parent_field_name, "=", budget_id)
+                )
+            return domain
+
         voucher_sources = [
-            ("pr.account.cash.payment.line", "cash_payment_id", cash_ids, "cash"),
-            ("pr.account.bank.payment.line", "bank_payment_id", bank_ids, "bank"),
+            ("pr.account.cash.payment.line", "pr.account.cash.payment", "cash_payment_id", cash_ids, "cash"),
+            ("pr.account.bank.payment.line", "pr.account.bank.payment", "bank_payment_id", bank_ids, "bank"),
         ]
-        for model_name, parent_field, ids_set, spend_type in voucher_sources:
+        for model_name, parent_model, parent_field, ids_set, spend_type in voucher_sources:
             if model_name not in self.env:
                 continue
-            voucher_lines = self.env[model_name].sudo().search([
-                ("%s.state" % parent_field, "in", ["submit", "finance_approve", "posted"]),
-                ("%s.purchase_requisition_id.expense_bucket_id" % parent_field, "=", budget.id),
-                ("analytic_distribution", "!=", False),
-            ])
+            voucher_lines = self.env[model_name].sudo().search(
+                _build_budget_voucher_line_domain(parent_model, parent_field, budget.id)
+            )
             for line in voucher_lines:
                 parent = line[parent_field]
                 voucher_date = (
@@ -407,21 +423,30 @@ class PrBudgetReportWizard(models.TransientModel):
             })
 
         voucher_sources = [
-            ("pr.account.cash.payment.line", "cash_payment_id", _("Cash Payment Voucher")),
-            ("pr.account.bank.payment.line", "bank_payment_id", _("Bank Payment Voucher")),
+            ("pr.account.cash.payment.line", "pr.account.cash.payment", "cash_payment_id", _("Cash Payment Voucher")),
+            ("pr.account.bank.payment.line", "pr.account.bank.payment", "bank_payment_id", _("Bank Payment Voucher")),
         ]
-        for model_name, parent_field, source_label in voucher_sources:
+        for model_name, parent_model, parent_field, source_label in voucher_sources:
             if model_name not in self.env:
                 continue
-            voucher_lines = self.env[model_name].sudo().search([
+            domain = [
                 ("%s.state" % parent_field, "in", ["submit", "finance_approve", "posted"]),
-                (
+                ("analytic_distribution", "!=", False),
+            ]
+            parent_fields = self.env[parent_model]._fields if parent_model in self.env else {}
+            if "employee_payment_request_id" in parent_fields:
+                domain += [
+                    "|",
+                    ("%s.purchase_requisition_id.expense_bucket_id" % parent_field, "=", report_line.budget_id.id),
+                    ("%s.employee_payment_request_id.expense_bucket_id" % parent_field, "=", report_line.budget_id.id),
+                ]
+            else:
+                domain.append((
                     "%s.purchase_requisition_id.expense_bucket_id" % parent_field,
                     "=",
                     report_line.budget_id.id,
-                ),
-                ("analytic_distribution", "!=", False),
-            ])
+                ))
+            voucher_lines = self.env[model_name].sudo().search(domain)
             for voucher_line in voucher_lines:
                 parent = voucher_line[parent_field]
                 voucher_date = (
@@ -449,7 +474,14 @@ class PrBudgetReportWizard(models.TransientModel):
                     "amount": spent,
                     "cost_center": analytic.display_name or "",
                     "budget": report_line.budget_id.display_name or "",
-                    "requisition": report_line.source_requisition_id.display_name or "",
+                    "requisition": (
+                        report_line.source_requisition_id.display_name
+                        or (
+                            parent.employee_payment_request_id.display_name
+                            if getattr(parent, "employee_payment_request_id", False)
+                            else ""
+                        )
+                    ),
                 })
 
         return documents
