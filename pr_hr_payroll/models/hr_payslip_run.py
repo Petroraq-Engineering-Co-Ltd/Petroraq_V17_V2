@@ -56,15 +56,6 @@ class HrPayslipRun(models.Model):
         store=True,
         help="Total Gross of non-held payslips plus payroll bank charges (excluding VAT).",
     )
-    budget_analytic_line_ids = fields.Many2many(
-        "account.analytic.line",
-        "hr_payslip_run_budget_analytic_line_rel",
-        "payslip_run_id",
-        "analytic_line_id",
-        string="Budget Analytic Adjustments",
-        copy=False,
-        readonly=True,
-    )
 
     @api.depends(
         "slip_ids",
@@ -510,66 +501,8 @@ class HrPayslipRun(models.Model):
                 rec.salary_journal_entry_id = salary_journal_entry_id.id
                 for slip_sa in pay_slips:
                     slip_sa.sudo().write({'salary_journal_entry_id': salary_journal_entry_id.id})
-                rec._sync_budget_analytic_adjustment()
             rec.write({'state': 'close'})
         return res
-
-    def _sync_budget_analytic_adjustment(self):
-        """Create one net analytic line per budget cost center for amounts not already in salary_journal_entry_id."""
-        AnalyticLine = self.env["account.analytic.line"].sudo()
-        for rec in self:
-            if rec.budget_analytic_line_ids:
-                old_lines = rec.budget_analytic_line_ids.sudo()
-                rec.budget_analytic_line_ids = [(5, 0, 0)]
-                old_lines.unlink()
-
-            if not rec.budget_id or not rec.salary_journal_entry_id:
-                continue
-
-            budget = rec.budget_id.sudo()
-            budget_analytics = budget.crossovered_budget_line.mapped("analytic_account_id")
-            if not budget_analytics:
-                continue
-
-            currency = rec.company_id.currency_id or budget.currency_id or self.env.company.currency_id
-            allocated_by_analytic = budget_analytics._get_payroll_batch_budget_map(
-                budget=budget,
-                batches=rec,
-            )
-            je_move_line_ids = rec.salary_journal_entry_id.sudo().line_ids.ids
-            created_lines = AnalyticLine
-
-            for analytic in budget_analytics:
-                allocated = currency.round(allocated_by_analytic.get(analytic.id, 0.0))
-                if float_compare(allocated, 0.0, precision_rounding=currency.rounding) <= 0:
-                    continue
-
-                plan_field = analytic.plan_id._column_name()
-                already_posted = 0.0
-                if je_move_line_ids and plan_field in AnalyticLine._fields:
-                    je_analytic_lines = AnalyticLine.search([
-                        ("move_line_id", "in", je_move_line_ids),
-                        (plan_field, "=", analytic.id),
-                    ])
-                    already_posted = currency.round(
-                        sum(-line.amount for line in je_analytic_lines)
-                    )
-
-                net_amount = currency.round(allocated - already_posted)
-                if float_compare(net_amount, 0.0, precision_rounding=currency.rounding) > 0:
-                    created_lines |= AnalyticLine.create({
-                        "name": _("%(batch)s - Budget Expense (%(budget)s)") % {
-                            "batch": rec.name,
-                            "budget": budget.display_name,
-                        },
-                        "date": rec.salary_journal_entry_id.date or fields.Date.context_today(rec),
-                        "company_id": rec.company_id.id,
-                        "amount": -net_amount,
-                        plan_field: analytic.id,
-                    })
-
-            if created_lines:
-                rec.budget_analytic_line_ids = [(6, 0, created_lines.ids)]
 
     def action_paid(self):
         for rec in self:
