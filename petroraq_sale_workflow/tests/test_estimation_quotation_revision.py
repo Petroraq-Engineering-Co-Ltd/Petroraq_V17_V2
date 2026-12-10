@@ -1,6 +1,6 @@
 from datetime import date
 
-from odoo.exceptions import UserError
+from odoo.exceptions import UserError, ValidationError
 from odoo.tests.common import TransactionCase
 from odoo.tools.float_utils import float_compare, float_round
 
@@ -131,7 +131,8 @@ class TestEstimationQuotationRevision(TransactionCase):
             "res_model": "sale.order",
             "res_id": quotation.id,
         })
-        quotation.write({
+        credit_term = self.env.ref("petroraq_sale_workflow.payment_term_trading_credit")
+        write_vals = {
             "order_line": [(0, 0, {
                 "product_id": product.id,
                 "product_uom_qty": 1.0,
@@ -143,7 +144,12 @@ class TestEstimationQuotationRevision(TransactionCase):
             "po_date": date.today(),
             "customer_po_attachment_ids": [(6, 0, attachment.ids)],
             "note": "<p>Test terms and conditions</p>",
-        })
+        }
+        if quotation.inquiry_type == "trading":
+            write_vals["payment_term_id"] = credit_term.id
+        else:
+            write_vals["project_attachment_ids"] = [(6, 0, attachment.ids)]
+        quotation.with_context(skip_confirmation_approval_reset=True).write(write_vals)
         return quotation
 
     def test_revised_estimation_creates_quotation_revision_when_so_already_confirmed(self):
@@ -330,7 +336,7 @@ class TestEstimationQuotationRevision(TransactionCase):
 
     def test_revision_allowed_with_partial_delivery(self):
         quotation = self._prepare_confirmable_quotation()
-        quotation.order_line[0].write({"product_uom_qty": 10.0})
+        quotation.order_line[0].with_context(skip_confirmation_approval_reset=True).write({"product_uom_qty": 10.0})
         quotation.action_confirm()
         picking = quotation.picking_ids.filtered(lambda p: p.state not in ("done", "cancel"))[:1]
         if picking:
@@ -338,8 +344,10 @@ class TestEstimationQuotationRevision(TransactionCase):
                 move.quantity = 4.0
             picking.with_context(skip_backorder=True).button_validate()
 
-        revised_quotation = self._revise_via_estimation(quotation)
-        revised_quotation.order_line[0].write({"product_uom_qty": 12.0})
+        rev_action = quotation.action_revise_so()
+        revised_quotation = self.env["sale.order"].browse(rev_action["res_id"])
+        self._prepare_confirmable_quotation(revised_quotation)
+        revised_quotation.order_line[0].with_context(skip_confirmation_approval_reset=True).write({"product_uom_qty": 12.0})
         revised_quotation.action_confirm()
         self.assertEqual(revised_quotation.state, "sale")
         self.assertEqual(revised_quotation.order_line[0].qty_delivered, 4.0)
@@ -774,7 +782,7 @@ class TestEstimationQuotationRevision(TransactionCase):
             "standard_price": 50.0,
         })
         quotation = self._prepare_confirmable_quotation()
-        quotation.order_line[0].write({
+        quotation.order_line[0].with_context(skip_confirmation_approval_reset=True).write({
             "product_id": storable.id,
             "name": storable.display_name,
             "product_uom_qty": 10.0,
@@ -786,10 +794,9 @@ class TestEstimationQuotationRevision(TransactionCase):
         self.assertTrue(picking)
         for move in picking.move_ids:
             move.quantity = 4.0
-        picking.button_validate()
-        backorder_wizard = self.env["stock.backorder.confirmation"].create({"pick_ids": [(4, picking.id)]})
-        backorder_wizard.process()
-
+        res = picking.button_validate()
+        if isinstance(res, dict) and res.get("res_model") == "stock.backorder.confirmation":
+            self.env["stock.backorder.confirmation"].with_context(res.get("context", {})).create({}).process()
         open_bo = quotation.picking_ids.filtered(lambda p: p.state not in ("done", "cancel"))
         self.assertEqual(len(open_bo), 1)
         self.assertEqual(sum(open_bo.move_ids.mapped("product_uom_qty")), 6.0)
@@ -797,15 +804,21 @@ class TestEstimationQuotationRevision(TransactionCase):
         # Direct Trading SO revision
         rev_action = quotation.action_revise_so()
         revised_sq = self.env["sale.order"].browse(rev_action["res_id"])
-        self._prepare_confirmable_quotation(revised_sq)
+        revised_sq.with_context(skip_confirmation_approval_reset=True).write({
+            "approval_state": "approved",
+            "confirmation_approval_state": "approved",
+            "customer_po_attachment_ids": [(6, 0, quotation.customer_po_attachment_ids.ids)],
+        })
 
         # Reducing qty below delivered (4) must raise ValidationError
-        revised_sq.order_line[0].write({"product_uom_qty": 3.0})
+        revised_sq.order_line[0].with_context(skip_confirmation_approval_reset=True).write({"product_uom_qty": 3.0})
         with self.assertRaises(ValidationError):
             revised_sq.action_confirm()
 
         # Increasing qty to 12 must cancel old open backorder (6), carry over done (4), and create new open picking for 8
-        revised_sq.order_line[0].write({"product_uom_qty": 12.0})
+        revised_sq.order_line.filtered(lambda l: not l.display_type and l.product_id)[0].with_context(
+            skip_confirmation_approval_reset=True
+        ).write({"product_uom_qty": 12.0})
         revised_sq.action_confirm()
 
         self.assertEqual(open_bo.state, "cancel")
@@ -816,12 +829,36 @@ class TestEstimationQuotationRevision(TransactionCase):
 
     def test_confirmed_so_revision_spawns_wo_revision_and_transfers_bucket(self):
         quotation = self._prepare_confirmable_quotation()
-        quotation.write({"inquiry_type": "construction"})
-        quotation.order_line[0].write({"product_uom_qty": 10.0})
+        construction_term = self.env.ref("petroraq_sale_workflow.payment_term_15_days")
+        proj_att = self.env["ir.attachment"].create({
+            "name": "project_doc.pdf",
+            "datas": "JVBERi0xLjQK",
+            "mimetype": "application/pdf",
+        })
+        quotation.with_context(skip_confirmation_approval_reset=True).write({
+            "inquiry_type": "construction",
+            "payment_term_id": construction_term.id,
+            "project_attachment_ids": [(6, 0, [proj_att.id])],
+        })
+        self.env["sale.order.line"].with_context(skip_confirmation_approval_reset=True).create({
+            "order_id": quotation.id,
+            "display_type": "line_section",
+            "name": "Material",
+            "sequence": 1,
+        })
+        prod_line = quotation.order_line.filtered(lambda l: not l.display_type and l.product_id)[0]
+        prod_line.product_id.write({"standard_price": 50.0})
+        prod_line.with_context(skip_confirmation_approval_reset=True).write({
+            "sequence": 10,
+            "product_uom_qty": 10.0,
+            "cost_price_unit": 50.0,
+        })
+        quotation.invalidate_recordset(["order_line"])
         quotation.action_confirm()
 
         wo_action = quotation.action_create_work_order()
         wo = self.env["pr.work.order"].browse(wo_action["res_id"])
+        wo.boq_line_ids.filtered(lambda l: l.product_id).write({"unit_cost": 50.0})
         wo.write({"state": "approved"})
         wo._ensure_project_expense_bucket(sync_budget=True)
         bucket = wo.expense_bucket_id
@@ -834,11 +871,11 @@ class TestEstimationQuotationRevision(TransactionCase):
             "expense_bucket_id": bucket.id,
             "expense_scope": "project",
             "line_ids": [(0, 0, {
-                "description": quotation.order_line[0].product_id.id,
+                "description": prod_line.product_id.id,
                 "cost_center_id": cc.id,
                 "quantity": 4.0,
-                "unit": quotation.order_line[0].product_id.uom_id.name,
-                "unit_price": quotation.order_line[0].cost_price_unit or 10.0,
+                "unit": prod_line.product_id.uom_id.name,
+                "unit_price": prod_line.cost_price_unit or 10.0,
             })],
         })
         pr1.write({"approval": "approved"})
@@ -847,7 +884,9 @@ class TestEstimationQuotationRevision(TransactionCase):
         rev_action = quotation.action_revise_so()
         revised_sq = self.env["sale.order"].browse(rev_action["res_id"])
         self._prepare_confirmable_quotation(revised_sq)
-        revised_sq.order_line[0].write({"product_uom_qty": 12.0})
+        revised_sq.order_line.filtered(lambda l: not l.display_type and l.product_id)[0].with_context(
+            skip_confirmation_approval_reset=True
+        ).write({"product_uom_qty": 12.0})
         revised_sq.action_confirm()
 
         # Draft WO-R1 should be auto-created and linked to revised_sq

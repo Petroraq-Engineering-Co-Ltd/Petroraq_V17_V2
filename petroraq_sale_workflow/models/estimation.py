@@ -501,9 +501,27 @@ class PetroraqEstimation(models.Model):
                     old_revision_ids=[(4, previous_order.id)],
                     work_order_id=False,
                 )
+                if "project_attachment_ids" in previous_order._fields and previous_order.project_attachment_ids:
+                    quotation_vals["project_attachment_ids"] = [(6, 0, previous_order.project_attachment_ids.ids)]
+                if previous_order.payment_term_id:
+                    quotation_vals["payment_term_id"] = previous_order.payment_term_id.id
+                if previous_order.po_number:
+                    quotation_vals["po_number"] = previous_order.po_number
+                if previous_order.po_date:
+                    quotation_vals["po_date"] = previous_order.po_date
+                if previous_order.note:
+                    quotation_vals["note"] = previous_order.note
                 order = self.env["sale.order"].with_company(company).with_context(
                     preserve_quotation_revision_name=True
                 ).create(quotation_vals)
+                if "customer_po_attachment_ids" in previous_order._fields and previous_order.customer_po_attachment_ids:
+                    cloned_po = [
+                        att.sudo().copy({"res_model": "sale.order", "res_id": order.id}).id
+                        for att in previous_order.customer_po_attachment_ids
+                    ]
+                    order.sudo().with_context(skip_confirmation_approval_reset=True).write({
+                        "customer_po_attachment_ids": [(6, 0, cloned_po)],
+                    })
             else:
                 order = previous_order.with_company(company).with_context(
                     revision_from_estimation=True
@@ -558,7 +576,7 @@ class PetroraqEstimation(models.Model):
             "partner_shipping_id": addresses.get("delivery"),
             "estimation_id": self.id,
         }
-        if self.order_inquiry_id:
+        if "order_inquiry_id" in self._fields and self.order_inquiry_id:
             order_vals["order_inquiry_id"] = self.order_inquiry_id.id
         return order_vals
 

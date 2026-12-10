@@ -34,9 +34,11 @@ class TestPartialDeliveryRequisition(TransactionCase):
             "datas": "JVBERi0xLjQK",
             "mimetype": "application/pdf",
         })
-        order = self.env["sale.order"].create({
+        credit_term = self.env.ref("petroraq_sale_workflow.payment_term_trading_credit")
+        order = self.env["sale.order"].with_context(skip_confirmation_approval_reset=True).create({
             "partner_id": self.partner.id,
             "inquiry_type": "trading",
+            "payment_term_id": credit_term.id,
             "po_number": "PO-PARTIAL-001",
             "po_date": fields.Date.today(),
             "customer_po_attachment_ids": [(6, 0, [attachment.id])],
@@ -51,6 +53,10 @@ class TestPartialDeliveryRequisition(TransactionCase):
                 "cost_price_unit": 60.0,
                 "tax_id": [(6, 0, [self.tax.id])],
             })],
+        })
+        order.with_context(skip_confirmation_approval_reset=True).write({
+            "approval_state": "approved",
+            "confirmation_approval_state": "approved",
         })
         order.action_confirm()
         order._ensure_trading_expense_bucket()
@@ -134,8 +140,39 @@ class TestPartialDeliveryRequisition(TransactionCase):
             })
 
     def test_work_order_partial_delivery_cap_and_pending_revision_freeze(self):
-        order = self._create_confirmed_trading_so(qty=10.0)
-        order.write({"inquiry_type": "construction"})
+        attachment = self.env["ir.attachment"].create({
+            "name": "po_wo.pdf",
+            "datas": "JVBERi0xLjQK",
+            "mimetype": "application/pdf",
+        })
+        construction_term = self.env.ref("petroraq_sale_workflow.payment_term_15_days")
+        order = self.env["sale.order"].with_context(skip_confirmation_approval_reset=True).create({
+            "partner_id": self.partner.id,
+            "inquiry_type": "construction",
+            "payment_term_id": construction_term.id,
+            "po_number": "PO-WO-001",
+            "po_date": fields.Date.today(),
+            "customer_po_attachment_ids": [(6, 0, [attachment.id])],
+            "project_attachment_ids": [(6, 0, [attachment.id])],
+            "note": "<p>Standard Terms</p>",
+            "order_line": [
+                (0, 0, {"display_type": "line_section", "name": "Material", "sequence": 1}),
+                (0, 0, {
+                    "sequence": 10,
+                    "product_id": self.product.id,
+                    "name": self.product.display_name,
+                    "product_uom_qty": 10.0,
+                    "price_unit": 100.0,
+                    "cost_price_unit": 60.0,
+                    "tax_id": [(6, 0, [self.tax.id])],
+                }),
+            ],
+        })
+        order.with_context(skip_confirmation_approval_reset=True).write({
+            "approval_state": "approved",
+            "confirmation_approval_state": "approved",
+        })
+        order.action_confirm()
         wo_action = order.action_create_work_order()
         wo = self.env["pr.work.order"].browse(wo_action["res_id"])
         wo.write({"state": "approved"})

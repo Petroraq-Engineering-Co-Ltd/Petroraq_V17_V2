@@ -1433,7 +1433,7 @@ class SaleOrder(models.Model):
                 return est_orders.sorted(lambda o: (o.revision_number or 0, o.id))[-1]
 
         # 3. Look in order inquiry (if linked to an inquiry)
-        if self.order_inquiry_id:
+        if "order_inquiry_id" in self._fields and self.order_inquiry_id:
             inq_orders = self.order_inquiry_id.sale_order_ids.filtered(
                 lambda o: o.id != self.id and (o.state in ("sale", "done") or (o.name and "-SO-" in o.name))
             )
@@ -1663,7 +1663,6 @@ class SaleOrder(models.Model):
             "currency_id": self.currency_id.id,
             "inquiry_type": self.inquiry_type,
             "payment_term_id": self.payment_term_id.id if self.payment_term_id else False,
-            "order_inquiry_id": self.order_inquiry_id.id if "order_inquiry_id" in self._fields and self.order_inquiry_id else False,
             "overhead_percent": self.overhead_percent,
             "risk_percent": self.risk_percent,
             "profit_percent": self.profit_percent,
@@ -1677,10 +1676,23 @@ class SaleOrder(models.Model):
             "work_order_id": False,
             "order_line": line_commands,
         }
+        if "order_inquiry_id" in self._fields and self.order_inquiry_id:
+            quotation_vals["order_inquiry_id"] = self.order_inquiry_id.id
+        if "project_attachment_ids" in self._fields and self.project_attachment_ids:
+            quotation_vals["project_attachment_ids"] = [(6, 0, self.project_attachment_ids.ids)]
         new_quotation = self.env["sale.order"].with_company(company).with_context(
             preserve_quotation_revision_name=True,
             skip_sync_price_unit=True,
         ).create(quotation_vals)
+
+        if "customer_po_attachment_ids" in self._fields and self.customer_po_attachment_ids:
+            cloned_po = [
+                att.sudo().copy({"res_model": "sale.order", "res_id": new_quotation.id}).id
+                for att in self.customer_po_attachment_ids
+            ]
+            new_quotation.sudo().with_context(skip_confirmation_approval_reset=True).write({
+                "customer_po_attachment_ids": [(6, 0, cloned_po)],
+            })
 
         new_quotation.message_post(body=_(
             "Created as direct quotation revision %(new)s from confirmed Sales Order %(old)s."

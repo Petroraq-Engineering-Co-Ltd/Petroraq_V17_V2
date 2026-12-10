@@ -810,6 +810,16 @@ class PRWorkOrder(models.Model):
             "expense_bucket_id": False,
         }
         new_wo = self.env["pr.work.order"].sudo().create(wo_vals)
+        att_write_vals = {}
+        for fname in ("drawings_attachment_ids", "scope_attachment_ids", "boq_attachment_ids"):
+            src_atts = getattr(self, fname, False)
+            if src_atts:
+                att_write_vals[fname] = [(6, 0, [
+                    att.sudo().copy({"res_model": "pr.work.order", "res_id": new_wo.id}).id
+                    for att in src_atts
+                ])]
+        if att_write_vals:
+            new_wo.sudo().write(att_write_vals)
 
         # Reuse existing analytic accounts by section name; create only for new sections.
         existing_cc_by_section = {
@@ -961,11 +971,10 @@ class PRWorkOrder(models.Model):
                         move_vals["work_order_boq_line_id"] = new_boq.id
                 move.write(move_vals)
 
-            # Re-link accounting moves, analytic lines, tasks, and labour
+            # Re-link accounting moves, analytic lines (incl. labour), and tasks
             self.env["account.move"].sudo().search([("work_order_id", "=", old_wo.id)]).write({"work_order_id": self.id})
             self.env["account.analytic.line"].sudo().search([("work_order_id", "=", old_wo.id)]).write({"work_order_id": self.id})
             self.env["project.task"].sudo().search([("work_order_id", "=", old_wo.id)]).write({"work_order_id": self.id})
-            self.env["pr.work.order.labour"].sudo().search([("work_order_id", "=", old_wo.id)]).write({"work_order_id": self.id})
 
         if self.expense_bucket_id:
             self._ensure_project_expense_bucket(sync_budget=True)
@@ -1213,14 +1222,16 @@ class PRWorkOrder(models.Model):
                 if bucket.work_order_id != rec:
                     bucket.write({"work_order_id": rec.id})
                 if sync_budget:
-                    bucket.write({
+                    bucket_vals = {
                         "name": _("%s - CAPEX Budget") % rec.name,
                         "scope": "project",
                         "expense_type": "capex",
-                        "date_from": rec.date_start or bucket.date_from or today,
-                        "date_to": rec.date_end or bucket.date_to or today,
                         "source_budget_limit": total_budget,
-                    })
+                    }
+                    if bucket.state == "draft":
+                        bucket_vals["date_from"] = rec.date_start or bucket.date_from or today
+                        bucket_vals["date_to"] = rec.date_end or bucket.date_to or today
+                    bucket.write(bucket_vals)
 
             existing_lines = {
                 line.analytic_account_id.id: line
@@ -1230,11 +1241,11 @@ class PRWorkOrder(models.Model):
 
             for analytic_id, planned in planned_by_analytic.items():
                 if analytic_id in existing_lines:
-                    existing_lines[analytic_id].write({
-                        "planned_amount": planned,
-                        "date_from": bucket.date_from or today,
-                        "date_to": bucket.date_to or today,
-                    })
+                    line_vals = {"planned_amount": planned}
+                    if bucket.state == "draft":
+                        line_vals["date_from"] = bucket.date_from or today
+                        line_vals["date_to"] = bucket.date_to or today
+                    existing_lines[analytic_id].write(line_vals)
                 else:
                     BudgetLine.create({
                         "crossovered_budget_id": bucket.id,

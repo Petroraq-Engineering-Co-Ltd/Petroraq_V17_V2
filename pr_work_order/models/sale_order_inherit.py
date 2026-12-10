@@ -224,7 +224,7 @@ class SaleOrder(models.Model):
         # --------------------------
         if not project:
             project_vals = {
-                "name": order.order_inquiry_id.description or order.name,
+                "name": (order.order_inquiry_id.description if "order_inquiry_id" in order._fields and order.order_inquiry_id else False) or order.name,
                 "partner_id": order.partner_id.id,
                 "company_id": order.company_id.id,
             }
