@@ -1244,6 +1244,10 @@ class SaleOrder(models.Model):
                 order._notify_md_approval()
             else:
                 order.approval_state = "approved"
+            if self.env.context.get("auto_manager_approve"):
+                order.message_post(body=_("Quotation manager approval skipped (no eligible manager approver)."))
+            else:
+                order.message_post(body=_("Quotation manager-approved by %s.") % self.env.user.display_name)
 
     def _reset_confirmation_approval(self):
         orders = self.filtered(
@@ -1297,12 +1301,13 @@ class SaleOrder(models.Model):
             "approval_comment": False,
         })
         for order in self:
+            order.message_post(body=_("Quotation submitted for approval by %s.") % self.env.user.display_name)
             manager_group = order.env.ref("petroraq_sale_workflow.group_sale_approval_manager", raise_if_not_found=False)
             manager_users = manager_group.users.filtered(lambda u: u.active) - order.create_uid if manager_group else order.env["res.users"]
             if manager_users:
                 order._notify_manager_approval()
             else:
-                order.action_manager_approve()
+                order.with_context(auto_manager_approve=True).action_manager_approve()
         return True
 
     def action_md_approve(self):
@@ -1310,6 +1315,7 @@ class SaleOrder(models.Model):
             if order.approval_state != "to_md":
                 raise UserError(_("This quotation is not awaiting MD approval."))
             order.approval_state = "approved"
+            order.message_post(body=_("Quotation MD-approved (final approval) by %s.") % self.env.user.display_name)
         return True
 
     def _check_confirmation_request_requirements(self):
@@ -1404,6 +1410,7 @@ class SaleOrder(models.Model):
                 raise UserError(_("Only waiting approvals can be rejected."))
             order.approval_state = "rejected"
             order.state = "cancel"
+            order.message_post(body=_("Quotation rejected by %s.") % self.env.user.display_name)
         return True
 
     def action_open_reject_wizard(self):
