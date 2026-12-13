@@ -378,3 +378,9 @@ class SaleOrderLine(models.Model):
             f"<span class='o_section_subtotal_chip_label'>{html_escape(label)}</span>"
             f"<span class='o_section_subtotal_chip_value'>{html_escape(amount_display)}</span>"
         )
+
+    def _generate_milestone(self):
+        for line in self:
+            if self.env["project.milestone"].sudo().search_count([("sale_line_id", "=", line.id)]):
+                continue
+            super(SaleOrderLine, line)._generate_milestone()

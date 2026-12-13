@@ -1517,9 +1517,15 @@ class SaleOrder(models.Model):
             lambda l: not l.display_type and not l.is_downpayment and l.product_id
         )
 
+        Milestone = self.env["project.milestone"].sudo()
         # 1. Per-line floor check when previous_revision_line_id is linked
         for old_line in old_product_lines:
-            line_floor = max(old_line.qty_delivered or 0.0, old_line.qty_invoiced or 0.0)
+            reached_ms_qty = sum(Milestone.search([
+                ("sale_line_id", "=", old_line.id),
+                ("is_reached", "=", True),
+            ]).mapped("product_uom_qty"))
+            delivered_qty = max(old_line.qty_delivered or 0.0, reached_ms_qty)
+            line_floor = max(delivered_qty, old_line.qty_invoiced or 0.0)
             if float_compare(line_floor, 0.0, precision_digits=precision_qty) <= 0:
                 continue
             matched_new = new_product_lines.filtered(lambda l: l.previous_revision_line_id.id == old_line.id)
@@ -1532,7 +1538,7 @@ class SaleOrder(models.Model):
                     ) % {
                         "product": old_line.product_id.display_name,
                         "new_qty": new_qty,
-                        "delivered": old_line.qty_delivered or 0.0,
+                        "delivered": delivered_qty,
                         "invoiced": old_line.qty_invoiced or 0.0,
                     })
 
@@ -1540,8 +1546,13 @@ class SaleOrder(models.Model):
         old_by_product = {}
         for old_line in old_product_lines:
             pid = old_line.product_id.id
+            reached_ms_qty = sum(Milestone.search([
+                ("sale_line_id", "=", old_line.id),
+                ("is_reached", "=", True),
+            ]).mapped("product_uom_qty"))
+            delivered_qty = max(old_line.qty_delivered or 0.0, reached_ms_qty)
             entry = old_by_product.setdefault(pid, {"product": old_line.product_id, "delivered": 0.0, "invoiced": 0.0})
-            entry["delivered"] += old_line.qty_delivered or 0.0
+            entry["delivered"] += delivered_qty
             entry["invoiced"] += old_line.qty_invoiced or 0.0
 
         new_qty_by_product = {}
@@ -1774,7 +1785,10 @@ class SaleOrder(models.Model):
         }
         if existing_so.unrevisioned_name != base_so_name:
             existing_so_write["unrevisioned_name"] = base_so_name
+        preserved_project_sale_line = existing_so.project_id.sale_line_id if existing_so.project_id else False
         existing_so.with_context(skip_remove_trading_bucket=True).write(existing_so_write)
+        if preserved_project_sale_line and preserved_project_sale_line.order_id == self:
+            existing_so.project_id.sudo().write({"sale_line_id": preserved_project_sale_line.id})
 
         existing_so.with_context(active_test=False).old_revision_ids.write({
             "current_revision_id": self.id,
@@ -1897,7 +1911,85 @@ class SaleOrder(models.Model):
                 if dp_src_lines:
                     dp_src_lines.sudo().write({"dp_source_sale_line_id": new_dp.id})
 
-        self.order_line.invalidate_recordset(["qty_delivered", "qty_invoiced", "move_ids", "invoice_lines"])
+        # 5. Carry over Project and Milestones BEFORE super().action_confirm()
+        # so sale_project._timesheet_service_generation() reuses them instead
+        # of creating duplicates. (Project.sale_line_id and Tasks are re-linked
+        # right after confirm so _ensure_sale_order_linked() does not confirm/recurse
+        # on a draft SO.)
+        self._carry_over_project_and_milestones(existing_so, line_map)
+
+        self.order_line.invalidate_recordset([
+            "qty_delivered", "qty_invoiced", "move_ids", "invoice_lines",
+            "reached_milestones_ids", "project_id", "task_id",
+        ])
+        self.invalidate_recordset(["project_ids", "project_count", "milestone_count"])
+
+    def _carry_over_project_and_milestones(self, existing_so, line_map):
+        """Re-link Milestones and line project_id/task_id from existing_so
+        to this revision BEFORE sale_project._timesheet_service_generation runs,
+        preserving delivered milestone quantities when line quantities change."""
+        self.ensure_one()
+        precision_qty = self.env["decimal.precision"].precision_get("Product Unit of Measure")
+        Milestone = self.env["project.milestone"].sudo()
+
+        if existing_so.project_id and not self.project_id:
+            self.sudo().write({"project_id": existing_so.project_id.id})
+
+        for old_line, new_line in line_map.items():
+            line_vals = {}
+            if old_line.project_id:
+                line_vals["project_id"] = old_line.project_id.id
+            if old_line.task_id:
+                line_vals["task_id"] = old_line.task_id.id
+            if line_vals:
+                new_line.sudo().write(line_vals)
+
+            # Re-link milestones pointing to old_line and preserve absolute qty
+            milestones = Milestone.search([("sale_line_id", "=", old_line.id)])
+            qty_changed = (
+                float_compare(new_line.product_uom_qty, old_line.product_uom_qty, precision_digits=precision_qty) != 0
+            )
+            for milestone in milestones:
+                old_delivered_qty = milestone.product_uom_qty
+                ms_vals = {"sale_line_id": new_line.id}
+                if qty_changed and new_line.product_uom_qty > 0:
+                    ms_vals["quantity_percentage"] = min(1.0, max(0.0, old_delivered_qty / new_line.product_uom_qty))
+                milestone.write(ms_vals)
+
+    def _relink_tasks_after_confirm(self, existing_so):
+        """Re-link project.project.sale_line_id and project.task records from
+        existing_so to this confirmed revision (runs after super().action_confirm()
+        when state != 'draft' so _ensure_sale_order_linked() does not recurse)."""
+        self.ensure_one()
+        line_map = self._build_revision_line_map(existing_so)
+        Project = self.env["project.project"].sudo()
+        Task = self.env["project.task"].sudo()
+        for old_line, new_line in line_map.items():
+            linked_projects = Project.search([("sale_line_id", "=", old_line.id)])
+            if old_line.project_id and (not old_line.project_id.sale_line_id or old_line.project_id.sale_line_id == old_line):
+                linked_projects |= old_line.project_id.sudo()
+            if linked_projects:
+                linked_projects.write({"sale_line_id": new_line.id})
+
+            linked_tasks = Task.search([("sale_line_id", "=", old_line.id)])
+            if old_line.task_id:
+                linked_tasks |= old_line.task_id.sudo()
+            if linked_tasks:
+                linked_tasks.write({
+                    "sale_line_id": new_line.id,
+                    "sale_order_id": self.id,
+                })
+        if existing_so.project_id and not existing_so.project_id.sale_line_id:
+            first_service_line = next(
+                (new_l for new_l in line_map.values() if new_l.is_service),
+                False,
+            )
+            if first_service_line:
+                existing_so.project_id.sudo().write({"sale_line_id": first_service_line.id})
+        remaining_tasks = Task.search([("sale_order_id", "=", existing_so.id)])
+        if remaining_tasks:
+            remaining_tasks.write({"sale_order_id": self.id})
+        self.invalidate_recordset(["tasks_ids", "tasks_count", "project_ids", "project_count"])
 
     def action_confirm(self):
         for order in self:
@@ -1942,6 +2034,7 @@ class SaleOrder(models.Model):
         for order in self:
             existing_so = existing_so_by_order.get(order.id)
             if existing_so:
+                order._relink_tasks_after_confirm(existing_so)
                 order.message_post(
                     body=_("Confirmed as revision %(new)s of Sales Order %(old)s.") % {
                         "new": order.name,
