@@ -119,6 +119,15 @@ class AccountAnalyticAccount(models.Model):
             expensed_by_analytic[analytic_id] += line.practical_amount or 0.0
         return expensed_by_analytic
 
+    @api.model
+    def _get_voucher_line_untaxed_amount(self, line):
+        """Return a voucher line's untaxed base amount (excluding VAT)."""
+        total_amount = getattr(line, "total_amount", 0.0) or 0.0
+        amount_tax = getattr(line, "amount_tax", 0.0) or 0.0
+        if total_amount:
+            return total_amount - amount_tax
+        return getattr(line, "amount", 0.0) or 0.0
+
     def _get_budget_scoped_expensed_map(self, date_from=False, date_to=False, budget=False):
         """Return actual expenses that originated from documents linked to a budget."""
         analytic_ids = set(self.ids)
@@ -181,7 +190,7 @@ class AccountAnalyticAccount(models.Model):
                         )
                     if not budget_cost_center or budget_cost_center.id not in expensed_by_analytic:
                         continue
-                    amount = getattr(line, "total_amount", 0.0) or getattr(line, "amount", 0.0) or 0.0
+                    amount = self._get_voucher_line_untaxed_amount(line)
                     expensed_by_analytic[budget_cost_center.id] -= amount
 
         add_voucher_actuals("pr.account.cash.payment.line", "cash_payment_id")
