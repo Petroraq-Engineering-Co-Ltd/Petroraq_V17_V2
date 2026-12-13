@@ -2221,13 +2221,15 @@ class PurchaseRequisition(models.Model):
                     "name": line._get_document_line_description(),
                     "product_id": product.id,
                     "product_qty": remaining_qty,
-                    "price_unit": line.unit_price,
+                    "price_unit": 0.0,
                     "date_planned": fields.Datetime.now(),
                     "analytic_distribution": analytic_distribution,
                     "custom_requisition_line_id": line.id,
                 }))
 
-            rfq = CustomRFQ.sudo().create(rfq_vals)
+            rfq = CustomRFQ.with_context(default_zero_rfq_price=True).sudo().create(rfq_vals)
+            if rfq.order_line:
+                rfq.order_line.sudo().write({"price_unit": 0.0})
             if not rfq.name or rfq.name == "New" or "RFQ" not in (rfq.name or ""):
                 rfq.sudo().write({
                     "name": self.env["ir.sequence"].sudo().next_by_code("purchase.order.rfq") or "RFQ0001"
@@ -3143,6 +3145,13 @@ class PurchaseOrderCustomLine(models.Model):
 
 class PurchaseOrderLine(models.Model):
     _inherit = "purchase.order.line"
+
+    @api.depends("product_qty", "product_uom", "company_id")
+    def _compute_price_unit_and_date_planned_and_name(self):
+        res = super()._compute_price_unit_and_date_planned_and_name()
+        if self.env.context.get("default_zero_rfq_price"):
+            self.price_unit = 0.0
+        return res
 
     custom_requisition_line_id = fields.Many2one(
         "purchase.requisition.line",
