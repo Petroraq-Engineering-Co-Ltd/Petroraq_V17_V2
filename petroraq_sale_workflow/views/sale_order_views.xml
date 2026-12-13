@@ -320,7 +320,7 @@
                        widget="many2many_binary"
                        invisible="approval_state != 'approved' and state not in ('sale', 'done')"
                        readonly="confirmation_approval_state in ('pending', 'approved')"
-                       context="{'default_res_model': 'sale.order', 'default_res_id': active_id}"/>
+                       context="{'default_res_model': 'sale.order', 'default_res_id': active_id, 'default_res_field': 'customer_po_attachment_ids'}"/>
             </xpath>
             <xpath expr="//group[@name='partner_details']/field[@name='partner_id']" position="before">
                 <xpath expr="//field[@name='po_number']" position="move"/>

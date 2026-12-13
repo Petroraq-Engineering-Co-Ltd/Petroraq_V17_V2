@@ -311,6 +311,8 @@ class SaleOrder(models.Model):
             delivery_attachments = completed_deliveries.mapped("delivery_note_attachment_ids")
             source_attachments = source_attachments.filtered(lambda attachment: not attachment.res_field)
             source_attachments |= delivery_attachments
+            if "customer_po_attachment_ids" in order._fields:
+                source_attachments |= Attachment.browse(order.customer_po_attachment_ids.ids)
             if not source_attachments:
                 continue
 
@@ -1154,6 +1156,30 @@ class SaleOrder(models.Model):
                 )
                 line.price_unit = b["final_u"]
 
+    def _sync_customer_po_attachments_res_field(self):
+        """Isolate Customer PO Attachments from the chatter attachment box by
+        binding them to res_field='customer_po_attachment_ids'."""
+        for order in self:
+            if not order.customer_po_attachment_ids:
+                continue
+            to_isolate = order.customer_po_attachment_ids.sudo().filtered(
+                lambda att: att.res_field != "customer_po_attachment_ids"
+                or att.res_model != "sale.order"
+                or att.res_id != order.id
+            )
+            if to_isolate:
+                to_isolate.write({
+                    "res_model": "sale.order",
+                    "res_id": order.id,
+                    "res_field": "customer_po_attachment_ids",
+                })
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        orders = super().create(vals_list)
+        orders._sync_customer_po_attachments_res_field()
+        return orders
+
     def write(self, vals):
         vals = dict(vals)
         confirmation_sensitive_fields = {
@@ -1175,6 +1201,8 @@ class SaleOrder(models.Model):
                 "confirmation_rejection_reason": False,
             })
         res = super().write(vals)
+        if "customer_po_attachment_ids" in vals or "confirmation_approval_state" in vals or "state" in vals:
+            self._sync_customer_po_attachments_res_field()
 
         if any(k in vals for k in ("overhead_percent", "risk_percent", "profit_percent")):
             if not self.env.context.get("skip_costing_reprice"):
