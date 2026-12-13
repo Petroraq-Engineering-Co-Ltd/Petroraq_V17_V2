@@ -189,3 +189,50 @@ class TestEprBudgetIntegration(TransactionCase):
         multi_action = self.budget.action_view_budget_eprs()
         self.assertEqual(multi_action["view_mode"], "tree,form")
         self.assertEqual(multi_action["domain"], [("id", "in", self.budget.employee_payment_request_ids.ids)])
+
+    def test_epr_posted_voucher_expensed_amount_excludes_vat(self):
+        vat_tax = self.env["account.tax"].search([
+            ("company_id", "=", self.env.company.id),
+            ("type_tax_use", "=", "purchase"),
+            ("amount", "=", 15.0),
+            ("price_include", "=", False),
+        ], limit=1)
+        if not vat_tax:
+            tax_account = self.env["account.account"].create({
+                "name": "EPR Test VAT Receivable",
+                "code": "PREPRTESTVAT",
+                "account_type": "asset_current",
+                "company_id": self.env.company.id,
+            })
+            vat_tax = self.env["account.tax"].create({
+                "name": "EPR Test 15% VAT",
+                "type_tax_use": "purchase",
+                "amount": 15.0,
+                "company_id": self.env.company.id,
+                "invoice_repartition_line_ids": [
+                    (0, 0, {"repartition_type": "base"}),
+                    (0, 0, {"repartition_type": "tax", "account_id": tax_account.id}),
+                ],
+                "refund_repartition_line_ids": [
+                    (0, 0, {"repartition_type": "base"}),
+                    (0, 0, {"repartition_type": "tax", "account_id": tax_account.id}),
+                ],
+            })
+
+        epr = self._create_epr(amount=1000.0)
+        epr.with_user(self.accounts_user).action_create_payment_voucher()
+        voucher = epr.bank_payment_id
+        voucher.bank_payment_line_ids.write({"tax_id": vat_tax.id})
+        self.assertAlmostEqual(voucher.bank_payment_line_ids.amount_tax, 150.0)
+        self.assertAlmostEqual(voucher.bank_payment_line_ids.total_amount, 1150.0)
+
+        voucher.with_user(self.accounts_user).action_submit()
+        voucher.with_user(self.accounts_user).action_approve_remaining_lines()
+        voucher.with_user(self.accounts_user).action_finance_approve()
+        voucher.action_post()
+
+        self.budget.invalidate_recordset()
+        self.budget_line.invalidate_recordset()
+        self.assertAlmostEqual(self.budget.po_spent_amount, 1000.0)
+        self.assertAlmostEqual(self.budget.expensed_amount, -1000.0)
+        self.assertAlmostEqual(self.budget_line.budget_expensed_amount, -1000.0)
