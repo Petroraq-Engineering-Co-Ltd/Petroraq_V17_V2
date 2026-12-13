@@ -3500,6 +3500,9 @@ class PrEmployeePaymentRequest(models.Model):
                 )
             amount_to_check = amount if amount is not False else rec.total_amount
             remaining = remaining_by_cost_center.get(cost_center.id, 0.0)
+            if rec.state in ("requested", "voucher_created"):
+                # Active EPRs already reserve budget in po_spent_amount; exclude own reservation when re-checking.
+                remaining += rec.total_amount or 0.0
             if amount_to_check > remaining:
                 raise UserError(
                     _("Insufficient budget for %(cc)s. Remaining: %(remaining).2f, Required: %(amount).2f")
@@ -3533,6 +3536,7 @@ class PrEmployeePaymentRequest(models.Model):
                 "account_id": line.expense_account_id.id,
                 "description": line.description or self.name,
                 "reference_number": self.name,
+                "budget_cost_center_id": self.cost_center_id.id,
                 "partner_id": partner.id if partner else False,
                 "amount": amount,
                 "cs_project_id": self.cost_center_id.id if cost_center_is_project else False,
@@ -4068,3 +4072,126 @@ class HrWorkspaceDashboardService(models.AbstractModel):
         if "letter" in name:
             return "fa-file-text-o", "primary"
         return super()._style_for_menu(menu_name)
+
+
+class AccountAnalyticAccount(models.Model):
+    _inherit = "account.analytic.account"
+
+    def _get_po_budget_spent_map(self, date_from=False, date_to=False, budget=False):
+        """Include active Employee Payment Requests (EPR) in spent budget."""
+        spent_by_analytic = super()._get_po_budget_spent_map(
+            date_from=date_from,
+            date_to=date_to,
+            budget=budget,
+        )
+        analytic_ids = set(self.ids)
+        if not analytic_ids:
+            return spent_by_analytic
+
+        epr_domain = [
+            ("state", "in", ["requested", "voucher_created"]),
+            ("cost_center_id", "in", list(analytic_ids)),
+        ]
+        if budget:
+            budget_id = budget.id if hasattr(budget, "id") else budget
+            epr_domain.append(("expense_bucket_id", "=", budget_id))
+
+        for epr in self.env["pr.employee.payment.request"].sudo().search(epr_domain):
+            epr_date = epr.request_date or epr.create_date
+            if not self._date_in_period(epr_date, date_from, date_to):
+                continue
+            cost_center = epr.cost_center_id
+            if not cost_center or cost_center.id not in spent_by_analytic:
+                continue
+            amount = epr.total_amount or 0.0
+            company = epr.company_id or self.env.company
+            epr_currency = epr.currency_id or company.currency_id
+            company_currency = company.currency_id
+            if epr_currency and company_currency and epr_currency != company_currency:
+                amount = epr_currency._convert(
+                    amount,
+                    company_currency,
+                    company,
+                    epr.request_date or fields.Date.context_today(epr),
+                )
+            spent_by_analytic[cost_center.id] += amount
+
+        return spent_by_analytic
+
+    def _get_budget_scoped_expensed_map(self, date_from=False, date_to=False, budget=False):
+        """Include posted CPV/BPV actuals originating from Employee Payment Requests (EPR)."""
+        expensed_by_analytic = super()._get_budget_scoped_expensed_map(
+            date_from=date_from,
+            date_to=date_to,
+            budget=budget,
+        )
+        analytic_ids = set(self.ids)
+        if not analytic_ids or not budget:
+            return expensed_by_analytic
+
+        budget_id = budget.id if hasattr(budget, "id") else budget
+        voucher_sources = [
+            ("pr.account.cash.payment.line", "cash_payment_id"),
+            ("pr.account.bank.payment.line", "bank_payment_id"),
+        ]
+        for model_name, parent_field in voucher_sources:
+            if model_name not in self.env:
+                continue
+            domain = [
+                ("%s.state" % parent_field, "=", "posted"),
+                ("%s.employee_payment_request_id.expense_bucket_id" % parent_field, "=", budget_id),
+                ("%s.purchase_requisition_id" % parent_field, "=", False),
+            ]
+            for line in self.env[model_name].sudo().search(domain):
+                parent = line[parent_field]
+                voucher_date = getattr(parent, "accounting_date", False) or parent.create_date
+                if not self._date_in_period(voucher_date, date_from, date_to):
+                    continue
+                budget_cost_center = (
+                    line.budget_cost_center_id
+                    if "budget_cost_center_id" in line._fields and line.budget_cost_center_id
+                    else parent.employee_payment_request_id.cost_center_id
+                )
+                if not budget_cost_center or budget_cost_center.id not in expensed_by_analytic:
+                    continue
+                amount = getattr(line, "total_amount", 0.0) or getattr(line, "amount", 0.0) or 0.0
+                expensed_by_analytic[budget_cost_center.id] -= amount
+
+        return expensed_by_analytic
+
+
+class CrossoveredBudget(models.Model):
+    _inherit = "crossovered.budget"
+
+    employee_payment_request_ids = fields.Many2many(
+        "pr.employee.payment.request",
+        compute="_compute_employee_payment_requests",
+        string="Employee Payment Requests",
+    )
+    epr_count = fields.Integer(
+        string="EPRs",
+        compute="_compute_employee_payment_requests",
+    )
+
+    @api.depends("crossovered_budget_line.analytic_account_id")
+    def _compute_employee_payment_requests(self):
+        EPR = self.env["pr.employee.payment.request"].sudo()
+        for rec in self:
+            eprs = (
+                EPR.search([
+                    ("expense_bucket_id", "=", rec.id),
+                    ("state", "in", ["requested", "voucher_created"]),
+                ])
+                if rec.id
+                else EPR
+            )
+            rec.employee_payment_request_ids = eprs
+            rec.epr_count = len(eprs)
+
+    def action_view_budget_eprs(self):
+        self.ensure_one()
+        return self._budget_action_for_records(
+            _("Employee Payment Requests"),
+            "pr.employee.payment.request",
+            self.employee_payment_request_ids,
+        )

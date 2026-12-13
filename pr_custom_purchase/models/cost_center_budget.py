@@ -366,6 +366,8 @@ class AccountAnalyticAccount(models.Model):
                 requisition = getattr(parent, "purchase_requisition_id", False)
                 if requisition and requisition.pr_type == "cash":
                     continue
+                if getattr(parent, "employee_payment_request_id", False):
+                    continue
                 if requisition:
                     budget_cost_center = requisition._resolve_voucher_budget_cost_center(
                         line,
