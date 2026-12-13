@@ -4154,7 +4154,7 @@ class AccountAnalyticAccount(models.Model):
                 )
                 if not budget_cost_center or budget_cost_center.id not in expensed_by_analytic:
                     continue
-                amount = getattr(line, "total_amount", 0.0) or getattr(line, "amount", 0.0) or 0.0
+                amount = self._get_voucher_line_untaxed_amount(line)
                 expensed_by_analytic[budget_cost_center.id] -= amount
 
         return expensed_by_analytic

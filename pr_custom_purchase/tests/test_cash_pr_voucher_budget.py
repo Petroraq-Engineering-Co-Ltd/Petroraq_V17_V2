@@ -54,3 +54,14 @@ class TestCashPrVoucherBudget(TransactionCase):
 
         self.assertEqual(set(amounts), {self.budget_cost_center.id})
         self.assertEqual(amounts[self.budget_cost_center.id]["amount"], 90.0)
+
+    def test_voucher_line_untaxed_amount_excludes_vat(self):
+        Analytic = self.env["account.analytic.account"]
+        tax_excl_line = SimpleNamespace(amount=100.0, amount_tax=15.0, total_amount=115.0)
+        self.assertAlmostEqual(Analytic._get_voucher_line_untaxed_amount(tax_excl_line), 100.0)
+
+        tax_incl_line = SimpleNamespace(amount=115.0, amount_tax=15.0, total_amount=115.0)
+        self.assertAlmostEqual(Analytic._get_voucher_line_untaxed_amount(tax_incl_line), 100.0)
+
+        no_tax_line = SimpleNamespace(amount=80.0, amount_tax=0.0, total_amount=80.0)
+        self.assertAlmostEqual(Analytic._get_voucher_line_untaxed_amount(no_tax_line), 80.0)
