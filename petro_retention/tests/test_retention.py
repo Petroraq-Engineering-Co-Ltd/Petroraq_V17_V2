@@ -1,0 +1,154 @@
+from odoo.tests import TransactionCase, tagged
+
+
+@tagged("post_install", "-at_install")
+class TestPetroRetention(TransactionCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.partner = cls.env["res.partner"].create({"name": "Retention Test Customer"})
+        cls.product = cls.env["product.product"].create(
+            {
+                "name": "Construction Service",
+                "type": "service",
+                "list_price": 1000.0,
+                "taxes_id": [(6, 0, [])],
+            }
+        )
+
+    def _create_sale_order(self, price_unit=1000.0, qty=1.0):
+        vals = {
+            "partner_id": self.partner.id,
+            "order_line": [
+                (
+                    0,
+                    0,
+                    {
+                        "product_id": self.product.id,
+                        "product_uom_qty": qty,
+                        "price_unit": price_unit,
+                    },
+                )
+            ],
+        }
+        payment_term_model = self.env["account.payment.term"]
+        if "petroraq_selectable" in payment_term_model._fields:
+            term = payment_term_model.search(
+                [("petroraq_selectable", "=", True), ("is_trading_term", "=", False)],
+                limit=1,
+            )
+            if term:
+                vals["payment_term_id"] = term.id
+        return self.env["sale.order"].create(vals)
+
+    def test_retention_percent_computes_amount_and_updates_on_change(self):
+        order = self._create_sale_order(price_unit=2000.0, qty=1.0)
+        order.retention_percent = 10.0
+        self.assertAlmostEqual(order.retention_amount_total, 200.0)
+        self.assertAlmostEqual(order.retention_remaining, 200.0)
+
+        # Changing percent from non-zero to another non-zero value recalculates amount
+        order.retention_percent = 5.0
+        self.assertAlmostEqual(order.retention_amount_total, 100.0)
+        self.assertAlmostEqual(order.retention_remaining, 100.0)
+
+        # Changing order line amount recalculates retention amount
+        order.order_line[0].price_unit = 4000.0
+        self.assertAlmostEqual(order.retention_amount_total, 200.0)
+
+        # Resetting percent to 0 clears retention amount
+        order.retention_percent = 0.0
+        self.assertAlmostEqual(order.retention_amount_total, 0.0)
+
+    def test_retention_onchange_bidirectional(self):
+        order = self._create_sale_order(price_unit=1000.0, qty=1.0)
+        order.retention_percent = 12.5
+        self.assertAlmostEqual(order.retention_amount_total, 125.0)
+        self.assertAlmostEqual(order.retention_remaining, 125.0)
+
+        order.retention_amount_total = 250.0
+        order._onchange_retention_amount_total()
+        self.assertAlmostEqual(order.retention_percent, 25.0)
+        self.assertAlmostEqual(order.retention_remaining, 250.0)
+
+    def test_retention_withheld_on_posted_invoice(self):
+        order = self._create_sale_order(price_unit=1000.0, qty=1.0)
+        order.retention_percent = 10.0
+
+        move = self.env["account.move"].create(
+            {
+                "move_type": "out_invoice",
+                "partner_id": self.partner.id,
+                "invoice_line_ids": [
+                    (
+                        0,
+                        0,
+                        {
+                            "product_id": self.product.id,
+                            "quantity": 1.0,
+                            "price_unit": 1000.0,
+                            "sale_line_ids": [(6, 0, order.order_line.ids)],
+                            "tax_ids": [(6, 0, [])],
+                        },
+                    )
+                ],
+            }
+        )
+        self.assertAlmostEqual(move.retention_deduct_amount, 100.0)
+
+        move.write({"state": "posted"})
+        self.assertAlmostEqual(order.retention_withheld_total, 100.0)
+        self.assertAlmostEqual(order.retention_remaining, 0.0)
+
+    def test_retention_capped_across_multiple_invoices(self):
+        order = self._create_sale_order(price_unit=1000.0, qty=1.0)
+        order.retention_percent = 10.0  # retention_amount_total = 100.0
+
+        inv1 = self.env["account.move"].create(
+            {
+                "move_type": "out_invoice",
+                "partner_id": self.partner.id,
+                "invoice_line_ids": [
+                    (
+                        0,
+                        0,
+                        {
+                            "product_id": self.product.id,
+                            "quantity": 1.0,
+                            "price_unit": 700.0,
+                            "sale_line_ids": [(6, 0, order.order_line.ids)],
+                            "tax_ids": [(6, 0, [])],
+                        },
+                    )
+                ],
+            }
+        )
+        self.assertAlmostEqual(inv1.retention_deduct_amount, 70.0)
+        inv1.write({"state": "posted"})
+        self.assertAlmostEqual(order.retention_withheld_total, 70.0)
+        self.assertAlmostEqual(order.retention_remaining, 30.0)
+
+        inv2 = self.env["account.move"].create(
+            {
+                "move_type": "out_invoice",
+                "partner_id": self.partner.id,
+                "invoice_line_ids": [
+                    (
+                        0,
+                        0,
+                        {
+                            "product_id": self.product.id,
+                            "quantity": 1.0,
+                            "price_unit": 500.0,
+                            "sale_line_ids": [(6, 0, order.order_line.ids)],
+                            "tax_ids": [(6, 0, [])],
+                        },
+                    )
+                ],
+            }
+        )
+        # 10% of 500 = 50, but remaining on SO is 30 -> capped at 30
+        self.assertAlmostEqual(inv2.retention_deduct_amount, 30.0)
+        inv2.write({"state": "posted"})
+        self.assertAlmostEqual(order.retention_withheld_total, 100.0)
+        self.assertAlmostEqual(order.retention_remaining, 0.0)
