@@ -6,6 +6,9 @@
         <field name="inherit_id" ref="stock.view_picking_form"/>
         <field name="arch" type="xml">
             <xpath expr="//form/header/field[@name='state']" position="before">
+                <button name="action_send_for_approval" type="object" string="Send for Approval"
+                        class="btn-primary"
+                        invisible="picking_type_code != 'incoming' or state in ('done','cancel') or receipt_approval_state_ui != 'draft'"/>
                 <button name="action_qc_approve_receipt" type="object" string="QC Approve"
                         class="btn-primary"
                         groups="pr_custom_purchase.inventory_qc"
@@ -17,8 +20,9 @@
                 <button name="action_open_receipt_reject_wizard" type="object" string="Reject Receipt"
                         class="btn-danger"
                         groups="pr_custom_purchase.inventory_qc,pr_custom_purchase.inventory_admin"
-                        invisible="picking_type_code != 'incoming' or state in ('done','cancel') or receipt_approval_state_ui in ('approved','rejected')"/>
+                        invisible="picking_type_code != 'incoming' or state in ('done','cancel') or receipt_approval_state_ui in ('draft','approved','rejected')"/>
                 <field name="receipt_approval_state_ui" widget="badge"
+                       decoration-info="receipt_approval_state_ui == 'draft'"
                        decoration-warning="receipt_approval_state_ui in ('pending', 'qc_approved')"
                        decoration-success="receipt_approval_state_ui == 'approved'"
                        decoration-danger="receipt_approval_state_ui == 'rejected'"

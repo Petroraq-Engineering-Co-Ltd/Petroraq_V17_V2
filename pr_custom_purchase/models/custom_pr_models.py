@@ -369,7 +369,7 @@ class CustomPR(models.Model):
                     quantities[key] += line.quantity or 0.0
             return quantities
 
-        def _remaining_quantity(cost_center, product, allowed_qty):
+        def _remaining_quantity(cost_center, product, allowed_qty, delivered_qty=0.0):
             if not cost_center or not product:
                 return 0.0
             domain = [
@@ -382,7 +382,8 @@ class CustomPR(models.Model):
             if isinstance(self.id, int):
                 domain.append(("pr_id", "!=", self.id))
             other_lines = self.env["custom.pr.line"].sudo().search(domain)
-            remaining = (allowed_qty or 0.0) - sum(other_lines.mapped("quantity"))
+            consumed = max(delivered_qty or 0.0, sum(other_lines.mapped("quantity")))
+            remaining = (allowed_qty or 0.0) - consumed
             return remaining if remaining > 0.0 else 0.0
 
         grouped = {}
@@ -412,8 +413,10 @@ class CustomPR(models.Model):
                 cc.section_name: cc.analytic_account_id
                 for cc in work_order.cost_center_ids.filtered("analytic_account_id")
             }
+            req_model = self.env["purchase.requisition"]
             boq_items = []
             allowed_qty_by_product = {}
+            delivered_qty_by_product = {}
             for boq_line in work_order.boq_line_ids.sorted(key=lambda l: (l.sequence, l.id)):
                 if boq_line.display_type in ("line_section", "line_note") or not boq_line.product_id:
                     continue
@@ -424,11 +427,18 @@ class CustomPR(models.Model):
                 allowed_qty_by_product[product_key] = (
                     allowed_qty_by_product.get(product_key, 0.0) + (boq_line.qty or 0.0)
                 )
+                delivered_qty_by_product[product_key] = (
+                    delivered_qty_by_product.get(product_key, 0.0) + req_model._get_boq_line_delivered_qty(boq_line)
+                )
                 boq_items.append((boq_line, cost_center))
 
             requested_qty_by_product = _requested_quantities_by_product(allowed_qty_by_product.keys())
             remaining_qty_by_product = {
-                key: max((allowed_qty or 0.0) - requested_qty_by_product.get(key, 0.0), 0.0)
+                key: max(
+                    (allowed_qty or 0.0)
+                    - max(delivered_qty_by_product.get(key, 0.0), requested_qty_by_product.get(key, 0.0)),
+                    0.0,
+                )
                 for key, allowed_qty in allowed_qty_by_product.items()
             }
             existing_keys = {
@@ -447,7 +457,8 @@ class CustomPR(models.Model):
                 product = boq_line.product_id
                 product_key = (cost_center.id, product.id)
                 remaining_for_product = remaining_qty_by_product.get(product_key, 0.0)
-                quantity = min(boq_line.qty or 0.0, remaining_for_product)
+                line_available = max((boq_line.qty or 0.0) - req_model._get_boq_line_delivered_qty(boq_line), 0.0)
+                quantity = min(line_available, remaining_for_product)
                 remaining_qty_by_product[product_key] = max(remaining_for_product - quantity, 0.0)
                 if quantity <= 0.0:
                     continue
@@ -480,7 +491,12 @@ class CustomPR(models.Model):
                 else:
                     cost_centers = default_cost_center if len(budget_cost_centers) == 1 else self.env["account.analytic.account"]
                 for cost_center in cost_centers:
-                    remaining_qty = _remaining_quantity(cost_center, sale_line.product_id, sale_line.product_uom_qty or 0.0)
+                    remaining_qty = _remaining_quantity(
+                        cost_center,
+                        sale_line.product_id,
+                        sale_line.product_uom_qty or 0.0,
+                        delivered_qty=sale_line.qty_delivered or 0.0,
+                    )
                     unit_price = sale_line.price_unit or sale_line.product_id.standard_price
                     if "cost_price_unit" in sale_line._fields and sale_line.cost_price_unit:
                         unit_price = sale_line.cost_price_unit

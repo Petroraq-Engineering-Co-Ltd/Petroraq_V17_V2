@@ -107,9 +107,9 @@
                         type="object"
                         string="Revise SO"
                         class="btn-secondary"
-                        invisible="not estimation_id or state != 'sale'"
+                        invisible="state != 'sale'"
                         groups="petroraq_sale_workflow.group_sale_approval_manager,pr_work_order.custom_group_work_order_user"
-                        confirm="This will create a new Estimation revision from this Sales Order's linked Estimation. Continue?"/>
+                        confirm="This will initiate a new revision for this confirmed Sales Order. Continue?"/>
 
                 <!--                <button string="Reset Draft"-->
                 <!--                        type="object"-->
@@ -320,7 +320,7 @@
                        widget="many2many_binary"
                        invisible="approval_state != 'approved' and state not in ('sale', 'done')"
                        readonly="confirmation_approval_state in ('pending', 'approved')"
-                       context="{'default_res_model': 'sale.order', 'default_res_id': active_id}"/>
+                       context="{'default_res_model': 'sale.order', 'default_res_id': active_id, 'default_res_field': 'customer_po_attachment_ids'}"/>
             </xpath>
             <xpath expr="//group[@name='partner_details']/field[@name='partner_id']" position="before">
                 <xpath expr="//field[@name='po_number']" position="move"/>

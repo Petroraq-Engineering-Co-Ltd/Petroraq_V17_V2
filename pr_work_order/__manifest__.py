@@ -37,6 +37,7 @@
         # "views/purchase_request_views.xml",
         "views/work_order_reject_wizard_view.xml",
         "views/work_order_pr_wizard_views.xml",
+        "views/sale_order_pr_wizard_views.xml",
 
     ],
     "installable": True,

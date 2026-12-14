@@ -30,6 +30,12 @@ class SaleOrderLine(models.Model):
 
     use_manual_cost_price_unit = fields.Boolean(copy=True)
     manual_cost_price_unit = fields.Float(copy=True, digits="Product Price")
+    previous_revision_line_id = fields.Many2one(
+        "sale.order.line",
+        string="Previous Revision Line",
+        copy=False,
+        index=True,
+    )
     cost_price_unit = fields.Float(
         string="Unit Cost",
         compute="_compute_cost_price_unit",
@@ -372,3 +378,9 @@ class SaleOrderLine(models.Model):
             f"<span class='o_section_subtotal_chip_label'>{html_escape(label)}</span>"
             f"<span class='o_section_subtotal_chip_value'>{html_escape(amount_display)}</span>"
         )
+
+    def _generate_milestone(self):
+        for line in self:
+            if self.env["project.milestone"].sudo().search_count([("sale_line_id", "=", line.id)]):
+                continue
+            super(SaleOrderLine, line)._generate_milestone()
