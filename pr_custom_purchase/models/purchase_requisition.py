@@ -3103,6 +3103,70 @@ class PurchaseQuotation(models.Model):
 
     budget_code = fields.Char(string="Budget Code")
 
+    def _check_requisition_qty_and_price_limits(self, enforce_qty_and_price=True):
+        """Validate PR product membership, and optionally unit price and remaining qty limits."""
+        precision_price = self.env["decimal.precision"].precision_get("Product Price")
+        for order in self:
+            requisition = order.requisition_id
+            product_lines = order.order_line.filtered(lambda l: not l.display_type and l.product_id)
+            if not requisition and not product_lines.filtered("custom_requisition_line_id"):
+                continue
+
+            purchased_quantities = (
+                requisition._get_purchased_requisition_line_quantities(exclude_order_ids=order.ids)
+                if (enforce_qty_and_price and requisition)
+                else {}
+            )
+            qty_by_req_line = {}
+            for line in product_lines:
+                req_line = line._resolve_source_requisition_line()
+                if not req_line:
+                    if requisition:
+                        raise ValidationError(
+                            _("Product '%(product)s' is not included in source Purchase Requisition %(pr)s.")
+                            % {"product": line.product_id.display_name, "pr": requisition.name}
+                        )
+                    continue
+                if not enforce_qty_and_price:
+                    continue
+                if float_compare(
+                    line.price_unit or 0.0,
+                    req_line.unit_price or 0.0,
+                    precision_digits=precision_price,
+                ) > 0:
+                    raise ValidationError(
+                        _("Unit price (%(price)s) for '%(product)s' cannot exceed the PR unit price (%(pr_price)s).")
+                        % {
+                            "price": line.price_unit or 0.0,
+                            "product": line.product_id.display_name,
+                            "pr_price": req_line.unit_price or 0.0,
+                        }
+                    )
+                qty_by_req_line.setdefault(req_line, 0.0)
+                qty_by_req_line[req_line] += line.product_qty or 0.0
+
+            if not enforce_qty_and_price:
+                continue
+
+            for req_line, order_qty in qty_by_req_line.items():
+                already_ordered = purchased_quantities.get(req_line.id, 0.0)
+                remaining_demand = max((req_line.quantity or 0.0) - already_ordered, 0.0)
+                uom_rounding = req_line.description.uom_po_id.rounding if req_line.description else 0.001
+                if float_compare(order_qty, remaining_demand, precision_rounding=uom_rounding) > 0:
+                    product_label = (
+                        req_line.description.display_name
+                        if req_line.description
+                        else req_line.budgetary_description or ""
+                    )
+                    raise ValidationError(
+                        _("Quantity (%(qty)s) for '%(product)s' cannot exceed the remaining PR quantity (%(rem)s).")
+                        % {
+                            "qty": order_qty,
+                            "product": product_label,
+                            "rem": remaining_demand,
+                        }
+                    )
+
 
 class PurchaseOrderCustomLine(models.Model):
     _name = "purchase.order.custom.line"
@@ -3206,59 +3270,10 @@ class PurchaseOrderLine(models.Model):
 
     @api.constrains("product_qty", "price_unit", "product_id", "custom_requisition_line_id")
     def _check_requisition_qty_and_price_limits(self):
-        precision_price = self.env["decimal.precision"].precision_get("Product Price")
         orders_to_check = self.filtered(
             lambda l: not l.display_type and (l.order_id.requisition_id or l.custom_requisition_line_id)
         ).mapped("order_id")
         for order in orders_to_check:
-            requisition = order.requisition_id
-            purchased_quantities = (
-                requisition._get_purchased_requisition_line_quantities(exclude_order_ids=order.ids)
-                if requisition
-                else {}
-            )
-            qty_by_req_line = {}
-            for line in order.order_line.filtered(lambda l: not l.display_type and l.product_id):
-                req_line = line._resolve_source_requisition_line()
-                if not req_line:
-                    if requisition:
-                        raise ValidationError(
-                            _("Product '%(product)s' is not included in source Purchase Requisition %(pr)s.")
-                            % {"product": line.product_id.display_name, "pr": requisition.name}
-                        )
-                    continue
-                if float_compare(
-                    line.price_unit or 0.0,
-                    req_line.unit_price or 0.0,
-                    precision_digits=precision_price,
-                ) > 0:
-                    raise ValidationError(
-                        _("Unit price (%(price)s) for '%(product)s' cannot exceed the PR unit price (%(pr_price)s).")
-                        % {
-                            "price": line.price_unit or 0.0,
-                            "product": line.product_id.display_name,
-                            "pr_price": req_line.unit_price or 0.0,
-                        }
-                    )
-                qty_by_req_line.setdefault(req_line, 0.0)
-                qty_by_req_line[req_line] += line.product_qty or 0.0
-
-            for req_line, order_qty in qty_by_req_line.items():
-                already_ordered = purchased_quantities.get(req_line.id, 0.0)
-                remaining_demand = max((req_line.quantity or 0.0) - already_ordered, 0.0)
-                uom_rounding = req_line.description.uom_po_id.rounding if req_line.description else 0.001
-                if float_compare(order_qty, remaining_demand, precision_rounding=uom_rounding) > 0:
-                    product_label = (
-                        req_line.description.display_name
-                        if req_line.description
-                        else req_line.budgetary_description or ""
-                    )
-                    raise ValidationError(
-                        _("Quantity (%(qty)s) for '%(product)s' cannot exceed the remaining PR quantity (%(rem)s).")
-                        % {
-                            "qty": order_qty,
-                            "product": product_label,
-                            "rem": remaining_demand,
-                        }
-                    )
+            enforce = not order.is_rfq_record and order.state not in ("draft", "sent", "cancel", "rejected")
+            order._check_requisition_qty_and_price_limits(enforce_qty_and_price=enforce)
 
