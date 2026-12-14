@@ -14,34 +14,59 @@ class AccountMove(models.Model):
     )
 
     @api.depends(
-        'invoice_line_ids.price_subtotal',
-        'invoice_line_ids.sale_line_ids.order_id.retention_percent',
-        'invoice_line_ids.sale_line_ids.is_downpayment',
+        "invoice_line_ids.price_subtotal",
+        "invoice_line_ids.display_type",
+        "invoice_line_ids.sale_line_ids.order_id.retention_percent",
+        "invoice_line_ids.sale_line_ids.order_id.retention_amount_total",
+        "invoice_line_ids.sale_line_ids.is_downpayment",
     )
     def _compute_retention_deduct_amount(self):
         for move in self:
-            if move.move_type != 'out_invoice':
+            if move.move_type != "out_invoice":
                 move.retention_deduct_amount = 0.0
                 continue
 
-            sale_orders = move.invoice_line_ids.sale_line_ids.order_id
-            sale_orders = sale_orders.filtered(lambda so: so.retention_percent)
+            currency = move.currency_id or move.company_id.currency_id
+            # Exclude sections/notes/tax/payment_term lines, down payments, and DP deduction lines.
+            valid_lines = move.invoice_line_ids.filtered(
+                lambda l: l.display_type in (False, "product")
+                and not getattr(l, "is_downpayment", False)
+                and not ("dp_source_sale_line_id" in l._fields and l.dp_source_sale_line_id)
+            )
+            sale_orders = valid_lines.mapped("sale_line_ids.order_id").filtered(
+                lambda so: (so.retention_percent or 0.0) > 0.0
+            )
             if not sale_orders:
                 move.retention_deduct_amount = 0.0
                 continue
 
-            so = sale_orders[0]
+            retention_total = 0.0
+            for so in sale_orders:
+                order_lines = valid_lines.filtered(lambda l: so in l.sale_line_ids.order_id)
+                base = currency.round(sum(order_lines.mapped("price_subtotal")) or 0.0)
+                if base <= 0.0:
+                    continue
 
-            # Exclude down payment lines and their deduction lines (the latter are
-            # created without sale_line_ids so they are not flagged as down payments).
-            valid_lines = move.invoice_line_ids.filtered(
-                lambda l: not l.display_type
-                and not l.is_downpayment
-                and not ("dp_source_sale_line_id" in l._fields and l.dp_source_sale_line_id)
-            )
+                other_posted = so.invoice_ids.filtered(
+                    lambda m: m != move
+                    and m.state == "posted"
+                    and m.move_type in ("out_invoice", "out_refund")
+                )
+                other_withheld = 0.0
+                for other in other_posted:
+                    amt = currency.round(other.retention_deduct_amount or 0.0)
+                    if other.move_type == "out_refund":
+                        other_withheld -= amt
+                    else:
+                        other_withheld += amt
+                other_withheld = max(0.0, currency.round(other_withheld))
 
-            base = move.currency_id.round(sum(valid_lines.mapped('price_subtotal')))
+                remaining = max(
+                    0.0,
+                    currency.round((so.retention_amount_total or 0.0) - other_withheld),
+                )
+                target = min(remaining, currency.round(base * (so.retention_percent / 100.0)))
+                if not currency.is_zero(target):
+                    retention_total += target
 
-            move.retention_deduct_amount = move.currency_id.round(
-                base * (so.retention_percent / 100.0)
-            )
+            move.retention_deduct_amount = currency.round(retention_total)

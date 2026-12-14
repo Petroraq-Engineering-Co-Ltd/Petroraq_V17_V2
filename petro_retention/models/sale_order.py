@@ -15,7 +15,8 @@ class SaleOrder(models.Model):
     retention_amount_total = fields.Monetary(
         string="Retention Amount",
         currency_field="currency_id",
-        compute_sudo="_compute_retention_totals",
+        compute="_compute_retention_totals",
+        compute_sudo=True,
         inverse="_inverse_retention_amount_total",
         store=True,
         copy=False,
@@ -25,7 +26,8 @@ class SaleOrder(models.Model):
     retention_withheld_total = fields.Monetary(
         string="Retention Withheld",
         currency_field="currency_id",
-        compute_sudo="_compute_retention_totals",
+        compute="_compute_retention_totals",
+        compute_sudo=True,
         store=False,
         copy=False,
     )
@@ -33,7 +35,8 @@ class SaleOrder(models.Model):
     retention_remaining = fields.Monetary(
         string="Retention Remaining",
         currency_field="currency_id",
-        compute_sudo="_compute_retention_totals",
+        compute="_compute_retention_totals",
+        compute_sudo=True,
         store=False,
         copy=False,
     )
@@ -86,19 +89,9 @@ class SaleOrder(models.Model):
     )
     def _compute_retention_totals(self):
         for order in self:
-            currency = order.currency_id or order.company_id.currency_id
-            computed_total = order._retention_total_amount()
-
-            # If retention_amount_total is empty but % is set -> fill it
-            # If user already set amount manually -> keep it (inverse will adjust %)
-            if (order.retention_percent or 0.0) and currency.is_zero(order.retention_amount_total or 0.0):
-                order.retention_amount_total = computed_total
-
-            withheld = order._retention_withheld_amount()
-            remaining = order._retention_remaining_amount()
-
-            order.retention_withheld_total = withheld
-            order.retention_remaining = remaining
+            order.retention_amount_total = order._retention_total_amount()
+            order.retention_withheld_total = order._retention_withheld_amount()
+            order.retention_remaining = order._retention_remaining_amount()
 
     def _inverse_retention_amount_total(self):
         """If user enters Retention Amount, compute the % from amount_untaxed."""
@@ -110,6 +103,13 @@ class SaleOrder(models.Model):
                 continue
             amt = currency.round(order.retention_amount_total or 0.0)
             order.retention_percent = (amt / base) * 100.0
+
+    @api.onchange("retention_amount_total")
+    def _onchange_retention_amount_total(self):
+        """Keep Retention (%) in sync in the form view when Retention Amount is edited."""
+        self._inverse_retention_amount_total()
+        for order in self:
+            order.retention_remaining = order._retention_remaining_amount()
 
     # -------------------------
     # Invoice hook (DP-style)
@@ -127,7 +127,9 @@ class SaleOrder(models.Model):
         for move in moves:
             retention_total = 0.0
             invoice_lines = move.invoice_line_ids.filtered(
-                lambda l: not l.display_type and not getattr(l, "is_downpayment", False)
+                lambda l: l.display_type in (False, "product")
+                and not getattr(l, "is_downpayment", False)
+                and not ("dp_source_sale_line_id" in l._fields and l.dp_source_sale_line_id)
             )
             for order in move.invoice_line_ids.mapped("sale_line_ids.order_id"):
                 currency = order.currency_id or order.company_id.currency_id
