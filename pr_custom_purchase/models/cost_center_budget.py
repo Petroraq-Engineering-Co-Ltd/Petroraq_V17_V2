@@ -119,6 +119,15 @@ class AccountAnalyticAccount(models.Model):
             expensed_by_analytic[analytic_id] += line.practical_amount or 0.0
         return expensed_by_analytic
 
+    @api.model
+    def _get_voucher_line_untaxed_amount(self, line):
+        """Return a voucher line's untaxed base amount (excluding VAT)."""
+        total_amount = getattr(line, "total_amount", 0.0) or 0.0
+        amount_tax = getattr(line, "amount_tax", 0.0) or 0.0
+        if total_amount:
+            return total_amount - amount_tax
+        return getattr(line, "amount", 0.0) or 0.0
+
     def _get_budget_scoped_expensed_map(self, date_from=False, date_to=False, budget=False):
         """Return actual expenses that originated from documents linked to a budget."""
         analytic_ids = set(self.ids)
@@ -181,7 +190,7 @@ class AccountAnalyticAccount(models.Model):
                         )
                     if not budget_cost_center or budget_cost_center.id not in expensed_by_analytic:
                         continue
-                    amount = getattr(line, "total_amount", 0.0) or getattr(line, "amount", 0.0) or 0.0
+                    amount = self._get_voucher_line_untaxed_amount(line)
                     expensed_by_analytic[budget_cost_center.id] -= amount
 
         add_voucher_actuals("pr.account.cash.payment.line", "cash_payment_id")
@@ -218,15 +227,21 @@ class AccountAnalyticAccount(models.Model):
         return expensed_by_analytic
 
     def _get_po_budget_spent_map(self, date_from=False, date_to=False, budget=False):
-        """Return committed/spent budget by analytic account.
+        """Return spent budget by analytic account.
 
-        Approved PR lines reserve budget immediately. Purchase Orders and
-        submitted CPV/BPV lines replace that reservation as the downstream
-        commitment/spend document. When a date range is supplied, only
-        documents inside that budget period consume that budget. When a
-        budget is supplied, only documents originating from a PR that selected
-        that exact budget are included. This keeps overlapping budgets with the
-        same department, cost center, and dates independent.
+        Spent is pending-approval and approved Purchase Orders
+        (Pending Approval / Purchase Order / Done), approved Cash PRs, and
+        submitted, finance-approved or posted non-Cash-PR CPV/BPV lines.
+        Draft, RFQ Sent, Rejected, and Cancelled POs do not consume budget.
+        A PO is checked against the remaining budget when submitted for
+        approval and again on final approval (excluding its own pending
+        reservation) via purchase.order._check_po_budget_on_approval.
+
+        When a date range is supplied, only documents inside that budget
+        period consume that budget. When a budget is supplied, only documents
+        originating from a PR that selected that exact budget are included.
+        This keeps overlapping budgets with the same department, cost center,
+        and dates independent.
         """
         analytic_ids = set(self.ids)
         spent_by_analytic = {analytic_id: 0.0 for analytic_id in analytic_ids}
@@ -295,11 +310,40 @@ class AccountAnalyticAccount(models.Model):
                 continue
 
             requisition = order.requisition_id
-            requisition_cost_centers = requisition.line_ids.mapped("cost_center_id").filtered(
-                lambda cc: cc.id in spent_by_analytic
-            )
-            if len(requisition_cost_centers) == 1:
+            requisition_cost_centers = requisition.line_ids.mapped("cost_center_id")
+            if (
+                len(requisition_cost_centers) == 1
+                and requisition_cost_centers.id in spent_by_analytic
+            ):
                 spent_by_analytic[requisition_cost_centers.id] += amount
+
+        cpr_domain = [
+            ("pr_type", "=", "cash"),
+            ("approval", "=", "approved"),
+            ("line_ids.cost_center_id", "in", list(analytic_ids)),
+        ]
+        if budget:
+            cpr_domain.append(("expense_bucket_id", "=", budget.id))
+        approved_cprs = self.env["purchase.requisition"].sudo().search(cpr_domain)
+        for cpr in approved_cprs:
+            cpr_date = cpr.date_request or cpr.create_date
+            if not self._date_in_period(cpr_date, date_from, date_to):
+                continue
+            company = getattr(cpr, "company_id", False) or self.env.company
+            cpr_currency = getattr(cpr, "currency_id", False) or company.currency_id
+            company_currency = company.currency_id
+            for line in cpr.line_ids:
+                if not line.cost_center_id or line.cost_center_id.id not in spent_by_analytic:
+                    continue
+                amount = line.total_price or 0.0
+                if cpr_currency and company_currency and cpr_currency != company_currency:
+                    amount = cpr_currency._convert(
+                        amount,
+                        company_currency,
+                        company,
+                        cpr.date_request or fields.Date.context_today(cpr),
+                    )
+                spent_by_analytic[line.cost_center_id.id] += amount
 
         voucher_sources = [
             ("pr.account.cash.payment.line", "cash_payment_id"),
@@ -329,6 +373,10 @@ class AccountAnalyticAccount(models.Model):
                 if not self._date_in_period(voucher_date, date_from, date_to):
                     continue
                 requisition = getattr(parent, "purchase_requisition_id", False)
+                if requisition and requisition.pr_type == "cash":
+                    continue
+                if getattr(parent, "employee_payment_request_id", False):
+                    continue
                 if requisition:
                     budget_cost_center = requisition._resolve_voucher_budget_cost_center(
                         line,
@@ -341,24 +389,6 @@ class AccountAnalyticAccount(models.Model):
                         )
                     continue
                 add_distributed_amount(line.analytic_distribution or {}, line.amount or 0.0)
-
-        PurchaseRequisition = self.env["purchase.requisition"].sudo()
-        requisition_domain = [
-            ("approval", "=", "approved"),
-            ("expense_bucket_id", "!=", False),
-            ("line_ids.cost_center_id", "in", list(analytic_ids)),
-        ]
-        if budget:
-            requisition_domain.append(("expense_bucket_id", "=", budget.id))
-        requisitions = PurchaseRequisition.search(requisition_domain)
-        for requisition in requisitions:
-            requisition_date = requisition.date_request or requisition.create_date
-            if not self._date_in_period(requisition_date, date_from, date_to):
-                continue
-            for item in requisition._current_budget_reservation_by_cost_center().values():
-                analytic_id = item["cc"].id
-                if analytic_id in spent_by_analytic:
-                    spent_by_analytic[analytic_id] += item["amount"]
 
         return spent_by_analytic
 

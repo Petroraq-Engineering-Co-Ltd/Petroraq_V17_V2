@@ -922,36 +922,12 @@ class PurchaseRequisition(models.Model):
             amount_by_cost_center[line_cc.id]["amount"] += quantity * (line.unit_price or 0.0)
         return amount_by_cost_center
 
-    def _current_budget_reservation_by_cost_center(self):
-        """Return the approved PR amount still reserved before downstream spend takes over."""
-        self.ensure_one()
-        if self.approval != "approved":
-            return {}
-
-        voucher = self.cash_payment_id or self.bank_payment_id
-        if self.pr_type == "cash" and voucher and voucher.sudo().state in ("submit", "finance_approve", "posted"):
-            return {}
-
-        if self.pr_type == "cash":
-            return self._amount_by_cost_center()
-
-        downstream_po_count = self.env["purchase.order.line"].sudo().search_count([
-            ("order_id.requisition_id", "=", self.id),
-            ("order_id.state", "in", ["pending", "purchase", "done"]),
-        ])
-        if downstream_po_count:
-            return {}
-
-        return self._amount_by_cost_center()
-
     def _get_selected_budget_remaining_by_cost_center(self):
+        """Remaining budget (planned minus approved POs and vouchers) of the
+        selected budget, by cost center. Approved PRs do not reserve budget."""
         self.ensure_one()
         if self.expense_bucket_id:
-            remaining_by_cost_center = dict(self.expense_bucket_id.sudo()._get_remaining_by_cost_center())
-            for item in self._current_budget_reservation_by_cost_center().values():
-                cc = item["cc"]
-                remaining_by_cost_center[cc.id] = remaining_by_cost_center.get(cc.id, cc.budget_left) + item["amount"]
-            return remaining_by_cost_center
+            return dict(self.expense_bucket_id.sudo()._get_remaining_by_cost_center())
         return {}
 
     def _get_selected_budget_requisition(self):
@@ -1160,20 +1136,33 @@ class PurchaseRequisition(models.Model):
             "target": "current",
         }
 
-    def _check_amounts_against_selected_budget(self, amount_by_cost_center, exception_cls=UserError):
+    def _check_amounts_against_selected_budget(
+        self,
+        amount_by_cost_center,
+        exception_cls=UserError,
+        reserved_by_cost_center=None,
+    ):
         self.ensure_one()
         self._check_selected_budget_active()
         remaining_by_cost_center = self._get_selected_budget_remaining_by_cost_center()
+        reserved_by_cost_center = reserved_by_cost_center or {}
         for item in amount_by_cost_center.values():
             cc = item["cc"]
             amount = item["amount"]
+            reserved_entry = reserved_by_cost_center.get(cc.id, 0.0)
+            reserved = (
+                reserved_entry.get("amount", 0.0)
+                if isinstance(reserved_entry, dict)
+                else (reserved_entry or 0.0)
+            )
+            required = max(0.0, amount - reserved)
             remaining = remaining_by_cost_center.get(cc.id, cc.budget_left)
             if float_compare(
-                remaining, amount, precision_rounding=self._budget_currency_rounding(cc)
+                remaining, required, precision_rounding=self._budget_currency_rounding(cc)
             ) < 0:
                 raise exception_cls(
                     _("Insufficient budget for cost center %s. Remaining: %s, Required: %s")
-                    % (cc.display_name, remaining, amount)
+                    % (cc.display_name, remaining, required)
                 )
 
     def _resolve_voucher_budget_cost_center(self, voucher_line, raise_if_missing=True):
@@ -1925,7 +1914,11 @@ class PurchaseRequisition(models.Model):
                 amount = item["amount"]
                 if amount <= 0.0:
                     raise UserError(_("Cash PR lines must have a positive amount."))
-            pr._check_amounts_against_selected_budget(amount_by_cost_center)
+            reserved = amount_by_cost_center if (pr.pr_type == "cash" and pr.approval == "approved") else None
+            pr._check_amounts_against_selected_budget(
+                amount_by_cost_center,
+                reserved_by_cost_center=reserved,
+            )
 
     def _get_cash_pr_expense_account(self, line):
         self.ensure_one()
@@ -2951,7 +2944,12 @@ class AccountCashPayment(models.Model):
             for item in amount_by_cost_center.values():
                 if item["amount"] <= 0.0:
                     raise UserError(_("Cash PR voucher lines must have a positive amount."))
-            voucher.purchase_requisition_id._check_amounts_against_selected_budget(amount_by_cost_center)
+            pr = voucher.purchase_requisition_id
+            reserved = pr._amount_by_cost_center() if (pr.pr_type == "cash" and pr.approval == "approved") else None
+            pr._check_amounts_against_selected_budget(
+                amount_by_cost_center,
+                reserved_by_cost_center=reserved,
+            )
 
     def action_submit(self):
         self._check_purchase_requisition_voucher_budget("cash_payment_line_ids")
@@ -2987,7 +2985,12 @@ class AccountBankPayment(models.Model):
             for item in amount_by_cost_center.values():
                 if item["amount"] <= 0.0:
                     raise UserError(_("Cash PR voucher lines must have a positive amount."))
-            voucher.purchase_requisition_id._check_amounts_against_selected_budget(amount_by_cost_center)
+            pr = voucher.purchase_requisition_id
+            reserved = pr._amount_by_cost_center() if (pr.pr_type == "cash" and pr.approval == "approved") else None
+            pr._check_amounts_against_selected_budget(
+                amount_by_cost_center,
+                reserved_by_cost_center=reserved,
+            )
 
     def action_submit(self):
         self._check_purchase_requisition_voucher_budget("bank_payment_line_ids")
@@ -3121,4 +3124,76 @@ class PurchaseOrderLine(models.Model):
                 line.requisition_demand_qty = 0.0
                 line.requisition_po_qty = 0.0
                 line.requisition_remaining_qty = 0.0
+
+    def _resolve_source_requisition_line(self):
+        self.ensure_one()
+        if self.custom_requisition_line_id:
+            return self.custom_requisition_line_id
+        requisition = self.order_id.requisition_id
+        if not requisition or not self.product_id:
+            return False
+        matched = requisition.line_ids.filtered(lambda rl: rl.description == self.product_id)[:1]
+        if not matched and requisition.pr_type == "budgetary":
+            matched = requisition.line_ids.filtered(
+                lambda rl: rl._get_or_create_budgetary_product() == self.product_id
+            )[:1]
+        return matched
+
+    @api.constrains("product_qty", "price_unit", "product_id", "custom_requisition_line_id")
+    def _check_requisition_qty_and_price_limits(self):
+        precision_price = self.env["decimal.precision"].precision_get("Product Price")
+        orders_to_check = self.filtered(
+            lambda l: not l.display_type and (l.order_id.requisition_id or l.custom_requisition_line_id)
+        ).mapped("order_id")
+        for order in orders_to_check:
+            requisition = order.requisition_id
+            purchased_quantities = (
+                requisition._get_purchased_requisition_line_quantities(exclude_order_ids=order.ids)
+                if requisition
+                else {}
+            )
+            qty_by_req_line = {}
+            for line in order.order_line.filtered(lambda l: not l.display_type and l.product_id):
+                req_line = line._resolve_source_requisition_line()
+                if not req_line:
+                    if requisition:
+                        raise ValidationError(
+                            _("Product '%(product)s' is not included in source Purchase Requisition %(pr)s.")
+                            % {"product": line.product_id.display_name, "pr": requisition.name}
+                        )
+                    continue
+                if float_compare(
+                    line.price_unit or 0.0,
+                    req_line.unit_price or 0.0,
+                    precision_digits=precision_price,
+                ) > 0:
+                    raise ValidationError(
+                        _("Unit price (%(price)s) for '%(product)s' cannot exceed the PR unit price (%(pr_price)s).")
+                        % {
+                            "price": line.price_unit or 0.0,
+                            "product": line.product_id.display_name,
+                            "pr_price": req_line.unit_price or 0.0,
+                        }
+                    )
+                qty_by_req_line.setdefault(req_line, 0.0)
+                qty_by_req_line[req_line] += line.product_qty or 0.0
+
+            for req_line, order_qty in qty_by_req_line.items():
+                already_ordered = purchased_quantities.get(req_line.id, 0.0)
+                remaining_demand = max((req_line.quantity or 0.0) - already_ordered, 0.0)
+                uom_rounding = req_line.description.uom_po_id.rounding if req_line.description else 0.001
+                if float_compare(order_qty, remaining_demand, precision_rounding=uom_rounding) > 0:
+                    product_label = (
+                        req_line.description.display_name
+                        if req_line.description
+                        else req_line.budgetary_description or ""
+                    )
+                    raise ValidationError(
+                        _("Quantity (%(qty)s) for '%(product)s' cannot exceed the remaining PR quantity (%(rem)s).")
+                        % {
+                            "qty": order_qty,
+                            "product": product_label,
+                            "rem": remaining_demand,
+                        }
+                    )
 

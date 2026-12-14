@@ -113,9 +113,11 @@ class PrBudgetReportWizard(models.TransientModel):
         cash_ids = set()
         bank_ids = set()
 
+        # Spent counts approved POs only; POs pending approval and approved PR
+        # reservations only hold budget (Available Amount), they are not spent.
         PurchaseOrderLine = self.env["purchase.order.line"].sudo()
         po_lines = PurchaseOrderLine.search([
-            ("order_id.state", "in", ["pending", "purchase", "done"]),
+            ("order_id.state", "in", ["purchase", "done"]),
             ("order_id.requisition_id.expense_bucket_id", "=", budget.id),
             ("analytic_distribution", "!=", False),
         ])
@@ -145,26 +147,34 @@ class PrBudgetReportWizard(models.TransientModel):
                 po_spent += line_spent
                 po_ids.add(order.id)
 
-        pr_reservation = self._get_pr_reservation_breakdown(
-            analytic,
-            date_from,
-            date_to,
-            budget,
-        )
-        po_spent += pr_reservation["amount"]
+        def _build_budget_voucher_line_domain(parent_model_name, parent_field_name, budget_id):
+            domain = [
+                ("%s.state" % parent_field_name, "in", ["submit", "finance_approve", "posted"]),
+                ("analytic_distribution", "!=", False),
+            ]
+            parent_fields = self.env[parent_model_name]._fields if parent_model_name in self.env else {}
+            if "employee_payment_request_id" in parent_fields:
+                domain += [
+                    "|",
+                    ("%s.purchase_requisition_id.expense_bucket_id" % parent_field_name, "=", budget_id),
+                    ("%s.employee_payment_request_id.expense_bucket_id" % parent_field_name, "=", budget_id),
+                ]
+            else:
+                domain.append(
+                    ("%s.purchase_requisition_id.expense_bucket_id" % parent_field_name, "=", budget_id)
+                )
+            return domain
 
         voucher_sources = [
-            ("pr.account.cash.payment.line", "cash_payment_id", cash_ids, "cash"),
-            ("pr.account.bank.payment.line", "bank_payment_id", bank_ids, "bank"),
+            ("pr.account.cash.payment.line", "pr.account.cash.payment", "cash_payment_id", cash_ids, "cash"),
+            ("pr.account.bank.payment.line", "pr.account.bank.payment", "bank_payment_id", bank_ids, "bank"),
         ]
-        for model_name, parent_field, ids_set, spend_type in voucher_sources:
+        for model_name, parent_model, parent_field, ids_set, spend_type in voucher_sources:
             if model_name not in self.env:
                 continue
-            voucher_lines = self.env[model_name].sudo().search([
-                ("%s.state" % parent_field, "in", ["submit", "finance_approve", "posted"]),
-                ("%s.purchase_requisition_id.expense_bucket_id" % parent_field, "=", budget.id),
-                ("analytic_distribution", "!=", False),
-            ])
+            voucher_lines = self.env[model_name].sudo().search(
+                _build_budget_voucher_line_domain(parent_model, parent_field, budget.id)
+            )
             for line in voucher_lines:
                 parent = line[parent_field]
                 voucher_date = (
@@ -188,64 +198,23 @@ class PrBudgetReportWizard(models.TransientModel):
                 else:
                     bank_spent += spent
 
+        payroll_spent = 0.0
+        if hasattr(analytic, "_get_payroll_batch_budget_map"):
+            payroll_spent = analytic._get_payroll_batch_budget_map(
+                date_from=date_from,
+                date_to=date_to,
+                budget=budget,
+                expensed_only=False,
+            ).get(analytic.id, 0.0)
+
         return {
             "po_spent": po_spent,
             "cash_spent": cash_spent,
             "bank_spent": bank_spent,
-            "po_count": len(po_ids) + pr_reservation["count"],
+            "payroll_spent": payroll_spent,
+            "po_count": len(po_ids),
             "cash_voucher_count": len(cash_ids),
             "bank_voucher_count": len(bank_ids),
-        }
-
-    def _get_pr_reservation_breakdown(
-        self,
-        analytic,
-        date_from,
-        date_to,
-        budget,
-        include_documents=False,
-    ):
-        self.ensure_one()
-        amount = 0.0
-        requisition_ids = set()
-        documents = []
-
-        PurchaseRequisition = self.env["purchase.requisition"].sudo()
-        requisitions = PurchaseRequisition.search([
-            ("approval", "=", "approved"),
-            ("expense_bucket_id", "=", budget.id),
-            ("line_ids.cost_center_id", "=", analytic.id),
-        ])
-        for requisition in requisitions:
-            requisition_date = requisition.date_request or requisition.create_date
-            if not self._date_in_period(requisition_date, date_from, date_to):
-                continue
-
-            item = requisition._current_budget_reservation_by_cost_center().get(analytic.id)
-            reserved_amount = item["amount"] if item else 0.0
-            if not reserved_amount:
-                continue
-
-            amount += reserved_amount
-            requisition_ids.add(requisition.id)
-            if include_documents:
-                documents.append({
-                    "source": _("Purchase Requisition"),
-                    "document": requisition.name or "",
-                    "date": self._format_report_date(requisition_date),
-                    "state": self._selection_label(requisition, "approval"),
-                    "partner": requisition.vendor_id.display_name or "",
-                    "description": _("Approved PR Reservation"),
-                    "amount": reserved_amount,
-                    "cost_center": analytic.display_name or "",
-                    "budget": requisition.expense_bucket_id.display_name or "",
-                    "requisition": requisition.display_name or "",
-                })
-
-        return {
-            "amount": amount,
-            "count": len(requisition_ids),
-            "documents": documents,
         }
 
     def _refresh_report_lines(self):
@@ -258,7 +227,7 @@ class PrBudgetReportWizard(models.TransientModel):
         requisitions = Requisition.search([
             ("generated_budget_id", "in", budgets.ids),
             ("state", "=", "approved"),
-        ], order="id desc")
+        ], order="revision_number desc, id desc")
         requisition_by_budget = {}
         for requisition in requisitions:
             if requisition.generated_budget_id:
@@ -286,6 +255,7 @@ class PrBudgetReportWizard(models.TransientModel):
                     breakdown["po_spent"]
                     + breakdown["cash_spent"]
                     + breakdown["bank_spent"]
+                    + breakdown.get("payroll_spent", 0.0)
                 )
                 planned_amount = budget_line.planned_amount or 0.0
                 remaining_amount = planned_amount - spent_amount
@@ -303,7 +273,6 @@ class PrBudgetReportWizard(models.TransientModel):
                     "cost_center_id": analytic.id,
                     "expense_type": budget.expense_type,
                     "scope": budget.scope,
-                    "budget_period_months": getattr(budget, "budget_period_months", False),
                     "date_from": line_date_from,
                     "date_to": line_date_to,
                     "budget_state": budget.state,
@@ -416,7 +385,7 @@ class PrBudgetReportWizard(models.TransientModel):
         documents = []
         PurchaseOrderLine = self.env["purchase.order.line"].sudo()
         po_lines = PurchaseOrderLine.search([
-            ("order_id.state", "in", ["pending", "purchase", "done"]),
+            ("order_id.state", "in", ["purchase", "done"]),
             ("order_id.requisition_id.expense_bucket_id", "=", report_line.budget_id.id),
             ("analytic_distribution", "!=", False),
         ])
@@ -453,32 +422,31 @@ class PrBudgetReportWizard(models.TransientModel):
                 "requisition": report_line.source_requisition_id.display_name or "",
             })
 
-        documents.extend(
-            self._get_pr_reservation_breakdown(
-                analytic,
-                report_line.date_from,
-                report_line.date_to,
-                report_line.budget_id,
-                include_documents=True,
-            )["documents"]
-        )
-
         voucher_sources = [
-            ("pr.account.cash.payment.line", "cash_payment_id", _("Cash Payment Voucher")),
-            ("pr.account.bank.payment.line", "bank_payment_id", _("Bank Payment Voucher")),
+            ("pr.account.cash.payment.line", "pr.account.cash.payment", "cash_payment_id", _("Cash Payment Voucher")),
+            ("pr.account.bank.payment.line", "pr.account.bank.payment", "bank_payment_id", _("Bank Payment Voucher")),
         ]
-        for model_name, parent_field, source_label in voucher_sources:
+        for model_name, parent_model, parent_field, source_label in voucher_sources:
             if model_name not in self.env:
                 continue
-            voucher_lines = self.env[model_name].sudo().search([
+            domain = [
                 ("%s.state" % parent_field, "in", ["submit", "finance_approve", "posted"]),
-                (
+                ("analytic_distribution", "!=", False),
+            ]
+            parent_fields = self.env[parent_model]._fields if parent_model in self.env else {}
+            if "employee_payment_request_id" in parent_fields:
+                domain += [
+                    "|",
+                    ("%s.purchase_requisition_id.expense_bucket_id" % parent_field, "=", report_line.budget_id.id),
+                    ("%s.employee_payment_request_id.expense_bucket_id" % parent_field, "=", report_line.budget_id.id),
+                ]
+            else:
+                domain.append((
                     "%s.purchase_requisition_id.expense_bucket_id" % parent_field,
                     "=",
                     report_line.budget_id.id,
-                ),
-                ("analytic_distribution", "!=", False),
-            ])
+                ))
+            voucher_lines = self.env[model_name].sudo().search(domain)
             for voucher_line in voucher_lines:
                 parent = voucher_line[parent_field]
                 voucher_date = (
@@ -506,7 +474,14 @@ class PrBudgetReportWizard(models.TransientModel):
                     "amount": spent,
                     "cost_center": analytic.display_name or "",
                     "budget": report_line.budget_id.display_name or "",
-                    "requisition": report_line.source_requisition_id.display_name or "",
+                    "requisition": (
+                        report_line.source_requisition_id.display_name
+                        or (
+                            parent.employee_payment_request_id.display_name
+                            if getattr(parent, "employee_payment_request_id", False)
+                            else ""
+                        )
+                    ),
                 })
 
         return documents
@@ -526,7 +501,7 @@ class PrBudgetReportWizard(models.TransientModel):
                 "manager_name": line.department_manager_user_id.display_name or "",
                 "expense_type_label": self._selection_label(line, "expense_type") if line.expense_type else "",
                 "scope_label": self._selection_label(line, "scope") if line.scope else "",
-                "period_label": self._selection_label(line, "budget_period_months") if line.budget_period_months else "",
+                "period_label": f"{self._format_report_date(line.date_from)} - {self._format_report_date(line.date_to)}" if (line.date_from or line.date_to) else "",
                 "budget_state_label": self._selection_label(line, "budget_state") if line.budget_state else "",
                 "approval_state_label": self._selection_label(line, "approval_state") if line.approval_state else "",
                 "date_from": self._format_report_date(line.date_from),
@@ -590,11 +565,6 @@ class PrBudgetReportLine(models.TransientModel):
         string="Applies To",
         readonly=True,
     )
-    budget_period_months = fields.Selection(
-        [("3", "3 Months"), ("6", "6 Months"), ("12", "12 Months")],
-        string="Budget Period",
-        readonly=True,
-    )
     date_from = fields.Date(string="Start Date", readonly=True)
     date_to = fields.Date(string="End Date", readonly=True)
     budget_state = fields.Selection(
@@ -623,11 +593,11 @@ class PrBudgetReportLine(models.TransientModel):
     planned_amount = fields.Monetary(string="Budget Created", currency_field="currency_id", readonly=True)
     requested_amount = fields.Monetary(string="Requested Amount", currency_field="currency_id", readonly=True)
     spent_amount = fields.Monetary(string="Total Spent", currency_field="currency_id", readonly=True)
-    po_spent_amount = fields.Monetary(string="PR/PO Spend", currency_field="currency_id", readonly=True)
+    po_spent_amount = fields.Monetary(string="PO Spend", currency_field="currency_id", readonly=True)
     cash_spent_amount = fields.Monetary(string="CPV Spend", currency_field="currency_id", readonly=True)
     bank_spent_amount = fields.Monetary(string="BPV Spend", currency_field="currency_id", readonly=True)
     remaining_amount = fields.Monetary(string="Budget Remaining", currency_field="currency_id", readonly=True)
     utilization_rate = fields.Float(string="Utilization %", readonly=True)
-    po_count = fields.Integer(string="PR/PO Count", readonly=True)
+    po_count = fields.Integer(string="PO Count", readonly=True)
     cash_voucher_count = fields.Integer(string="CPV Count", readonly=True)
     bank_voucher_count = fields.Integer(string="BPV Count", readonly=True)
