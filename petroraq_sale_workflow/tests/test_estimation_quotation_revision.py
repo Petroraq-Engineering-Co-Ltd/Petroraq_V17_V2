@@ -755,7 +755,13 @@ class TestEstimationQuotationRevision(TransactionCase):
             "approval_state": "draft",
         })
 
-        quotation.action_sync_products_from_estimation()
+        action = quotation.action_sync_products_from_estimation()
+        self.assertEqual(action["type"], "ir.actions.client")
+        self.assertEqual(action["tag"], "display_notification")
+        self.assertEqual(
+            action["params"]["next"],
+            {"type": "ir.actions.client", "tag": "reload"},
+        )
 
         self.assertEqual(quotation.overhead_percent, 10.0)
         self.assertEqual(quotation.risk_percent, 5.0)
@@ -805,7 +811,13 @@ class TestEstimationQuotationRevision(TransactionCase):
             "state": "draft",
             "approval_state": "draft",
         })
-        quotation.action_sync_products_from_estimation()
+        action = quotation.action_sync_products_from_estimation()
+        self.assertEqual(action["type"], "ir.actions.client")
+        self.assertEqual(action["tag"], "display_notification")
+        self.assertEqual(
+            action["params"]["next"],
+            {"type": "ir.actions.client", "tag": "reload"},
+        )
 
         currency = quotation.currency_id or quotation.company_id.currency_id
         est_total = currency.round(estimation.total_with_profit)

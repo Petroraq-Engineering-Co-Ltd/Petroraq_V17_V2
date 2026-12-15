@@ -565,6 +565,7 @@ class SaleOrder(models.Model):
                 "message": _("Quotation products were synced from the linked estimation."),
                 "type": "success",
                 "sticky": False,
+                "next": {"type": "ir.actions.client", "tag": "reload"},
             },
         }
 
