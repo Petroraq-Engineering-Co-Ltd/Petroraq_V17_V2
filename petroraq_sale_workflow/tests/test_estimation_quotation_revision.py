@@ -102,6 +102,9 @@ class TestEstimationQuotationRevision(TransactionCase):
             "partner_id": self.partner.id,
             "sale_order_id": quotation.id,
         })
+        quotation.with_context(skip_confirmation_approval_reset=True).write({
+            "estimation_id": estimation.id,
+        })
         revised_estimation = estimation.with_context(
             allow_estimation_write=True
         ).copy_revision_with_context()
@@ -163,6 +166,9 @@ class TestEstimationQuotationRevision(TransactionCase):
             "partner_id": self.partner.id,
             "sale_order_id": quotation.id,
         })
+        quotation.with_context(skip_confirmation_approval_reset=True).write({
+            "estimation_id": estimation.id,
+        })
         revised_estimation = estimation.with_context(
             allow_estimation_write=True
         ).copy_revision_with_context()
@@ -186,6 +192,9 @@ class TestEstimationQuotationRevision(TransactionCase):
         estimation = self.env["petroraq.estimation"].create({
             "partner_id": self.partner.id,
             "sale_order_id": quotation.id,
+        })
+        quotation.with_context(skip_confirmation_approval_reset=True).write({
+            "estimation_id": estimation.id,
         })
         revised_estimation = estimation.with_context(
             allow_estimation_write=True
@@ -237,6 +246,9 @@ class TestEstimationQuotationRevision(TransactionCase):
         estimation = self.env["petroraq.estimation"].create({
             "partner_id": self.partner.id,
             "sale_order_id": quotation.id,
+        })
+        quotation.with_context(skip_confirmation_approval_reset=True).write({
+            "estimation_id": estimation.id,
         })
 
         # Revise estimation -> Quotation Revision 1
@@ -292,6 +304,9 @@ class TestEstimationQuotationRevision(TransactionCase):
         estimation = self.env["petroraq.estimation"].create({
             "partner_id": self.partner.id,
             "sale_order_id": quotation.id,
+        })
+        quotation.with_context(skip_confirmation_approval_reset=True).write({
+            "estimation_id": estimation.id,
         })
         revised_estimation = estimation.with_context(
             allow_estimation_write=True
@@ -382,6 +397,9 @@ class TestEstimationQuotationRevision(TransactionCase):
             "partner_id": self.partner.id,
             "sale_order_id": quotation.id,
         })
+        quotation.with_context(skip_confirmation_approval_reset=True).write({
+            "estimation_id": estimation.id,
+        })
         with self.assertRaises(UserError):
             estimation.create_revision()
 
@@ -393,6 +411,9 @@ class TestEstimationQuotationRevision(TransactionCase):
         estimation = self.env["petroraq.estimation"].create({
             "partner_id": self.partner.id,
             "sale_order_id": quotation.id,
+        })
+        quotation.with_context(skip_confirmation_approval_reset=True).write({
+            "estimation_id": estimation.id,
         })
         revision = estimation.with_context(
             allow_estimation_write=True
@@ -406,6 +427,9 @@ class TestEstimationQuotationRevision(TransactionCase):
         estimation = self.env["petroraq.estimation"].create({
             "partner_id": self.partner.id,
             "sale_order_id": quotation.id,
+        })
+        quotation.with_context(skip_confirmation_approval_reset=True).write({
+            "estimation_id": estimation.id,
         })
         quotation.write({"estimation_id": estimation.id})
         original_est_name = estimation.name
@@ -428,6 +452,9 @@ class TestEstimationQuotationRevision(TransactionCase):
             "partner_id": self.partner.id,
             "sale_order_id": quotation.id,
         })
+        quotation.with_context(skip_confirmation_approval_reset=True).write({
+            "estimation_id": estimation.id,
+        })
         quotation.write({"estimation_id": estimation.id})
         with self.assertRaises(UserError):
             quotation.action_revise_so()
@@ -445,6 +472,9 @@ class TestEstimationQuotationRevision(TransactionCase):
             "partner_id": self.partner.id,
             "sale_order_id": quotation.id,
         })
+        quotation.with_context(skip_confirmation_approval_reset=True).write({
+            "estimation_id": estimation.id,
+        })
         quotation.write({"estimation_id": estimation.id})
         invoice = quotation._create_invoices()
         invoice.action_post()
@@ -461,6 +491,9 @@ class TestEstimationQuotationRevision(TransactionCase):
         estimation = self.env["petroraq.estimation"].create({
             "partner_id": self.partner.id,
             "sale_order_id": quotation.id,
+        })
+        quotation.with_context(skip_confirmation_approval_reset=True).write({
+            "estimation_id": estimation.id,
         })
 
         # 1. Create first Work Order for the original Sale Order
@@ -593,6 +626,9 @@ class TestEstimationQuotationRevision(TransactionCase):
             "partner_id": self.partner.id,
             "sale_order_id": quotation.id,
         })
+        quotation.with_context(skip_confirmation_approval_reset=True).write({
+            "estimation_id": estimation.id,
+        })
         self._add_estimation_line(estimation, "material", 2.0, 100.0)
 
         # 1. Create Work Order from estimation
@@ -633,6 +669,9 @@ class TestEstimationQuotationRevision(TransactionCase):
         estimation = self.env["petroraq.estimation"].create({
             "partner_id": self.partner.id,
             "sale_order_id": quotation.id,
+        })
+        quotation.with_context(skip_confirmation_approval_reset=True).write({
+            "estimation_id": estimation.id,
         })
         self._add_estimation_line(estimation, "material", 5.0, 200.0)
 
@@ -905,6 +944,168 @@ class TestEstimationQuotationRevision(TransactionCase):
         self.assertEqual(wo_r1.expense_bucket_id, bucket)
         self.assertEqual(bucket.work_order_id, wo_r1)
         self.assertEqual(pr1.expense_bucket_id, bucket)
+
+    def test_confirmed_so_revision_with_estimation_populates_wo_from_estimation(self):
+        quotation = self._prepare_confirmable_quotation()
+        construction_term = self.env.ref("petroraq_sale_workflow.payment_term_15_days")
+        proj_att = self.env["ir.attachment"].create({
+            "name": "project_doc.pdf",
+            "datas": "JVBERi0xLjQK",
+            "mimetype": "application/pdf",
+        })
+        quotation.with_context(skip_confirmation_approval_reset=True).write({
+            "inquiry_type": "construction",
+            "payment_term_id": construction_term.id,
+            "project_attachment_ids": [(6, 0, [proj_att.id])],
+        })
+        quotation.action_confirm()
+        self.assertEqual(quotation.state, "sale")
+
+        estimation = self.env["petroraq.estimation"].create({
+            "partner_id": self.partner.id,
+            "sale_order_id": quotation.id,
+            "overhead_percent": 10.0,
+            "risk_percent": 2.0,
+            "profit_percent": 12.0,
+        })
+        product = quotation.order_line.filtered(lambda l: l.product_id)[:1].product_id
+        self.env["petroraq.estimation.line"].with_context(allow_estimation_write=True).create([
+            {
+                "estimation_id": estimation.id,
+                "section_type": "material",
+                "product_id": product.id,
+                "quantity": 2.0,
+                "unit_cost": 100.0,
+            },
+            {
+                "estimation_id": estimation.id,
+                "section_type": "labor",
+                "product_id": product.id,
+                "quantity_hours": 5.0,
+                "unit_cost": 40.0,
+            },
+        ])
+
+        project = self.env["project.project"].create({
+            "name": "Estimation Test Project",
+            "partner_id": self.partner.id,
+        })
+        quotation.with_context(skip_confirmation_approval_reset=True).write({
+            "estimation_id": estimation.id,
+            "project_id": project.id,
+        })
+        wo_action = estimation.action_create_work_order()
+        wo_0 = self.env["pr.work.order"].browse(wo_action["res_id"])
+        wo_0.write({"state": "approved"})
+        orig_cc_by_section = {
+            cc.section_name: cc.analytic_account_id.id
+            for cc in wo_0.cost_center_ids
+        }
+
+        # Revise confirmed SO -> creates revised Estimation
+        quotation.action_revise_so()
+        rev_est = estimation.current_revision_id
+        self.assertTrue(rev_est)
+        rev_est.write({
+            "overhead_percent": 12.0,
+            "risk_percent": 3.0,
+            "profit_percent": 15.0,
+        })
+        mat_line = rev_est.line_ids.filtered(lambda l: l.section_type == "material")[:1]
+        mat_line.write({"quantity": 4.0})
+        self.env["petroraq.estimation.line"].create({
+            "estimation_id": rev_est.id,
+            "section_type": "equipment",
+            "product_id": product.id,
+            "quantity_hours": 3.0,
+            "unit_cost": 200.0,
+        })
+
+        rev_quo = rev_est._ensure_sale_order()
+        self._prepare_confirmable_quotation(rev_quo)
+        rev_quo.action_confirm()
+
+        wo_r1 = rev_quo.work_order_id
+        self.assertTrue(wo_r1)
+        self.assertNotEqual(wo_r1.id, wo_0.id)
+        self.assertEqual(wo_r1.state, "draft")
+        self.assertEqual(wo_r1.previous_revision_id, wo_0)
+        self.assertEqual(rev_est.work_order_id, wo_r1)
+
+        # Percentages copied from revised Estimation
+        self.assertEqual(wo_r1.overhead_percent, 12.0)
+        self.assertEqual(wo_r1.risk_percent, 3.0)
+        self.assertEqual(wo_r1.profit_percent, 15.0)
+
+        # BOQ lines must come from Estimation (not SO)
+        prod_boq_lines = wo_r1.boq_line_ids.filtered(lambda l: l.display_type == "product")
+        self.assertEqual(len(prod_boq_lines), len(rev_est.line_ids))
+        self.assertTrue(all(l.estimation_line_id for l in prod_boq_lines))
+        self.assertTrue(all(not l.sale_order_line_id for l in prod_boq_lines))
+        mat_boq = prod_boq_lines.filtered(lambda l: l.section_name == "Material")
+        self.assertEqual(mat_boq.qty, 4.0)
+        self.assertEqual(mat_boq.unit_cost, 100.0)
+
+        # Cost centers must match Estimation sections and reuse existing analytic accounts
+        rev_cc_by_section = {
+            cc.section_name: cc.analytic_account_id.id
+            for cc in wo_r1.cost_center_ids
+        }
+        self.assertSetEqual(set(rev_cc_by_section.keys()), {"Material", "Labor", "Equipment"})
+        self.assertEqual(rev_cc_by_section["Material"], orig_cc_by_section["Material"])
+        self.assertEqual(rev_cc_by_section["Labor"], orig_cc_by_section["Labor"])
+
+    def test_confirmed_so_revision_r2_without_so_prefix_in_name(self):
+        quotation = self._prepare_confirmable_quotation()
+        proj_att = self.env["ir.attachment"].create({
+            "name": "r2_doc.pdf",
+            "datas": "JVBERi0xLjQK",
+            "mimetype": "application/pdf",
+        })
+        construction_term = self.env.ref("petroraq_sale_workflow.payment_term_15_days")
+        quotation.with_context(skip_confirmation_approval_reset=True).write({
+            "inquiry_type": "construction",
+            "payment_term_id": construction_term.id,
+            "project_attachment_ids": [(6, 0, [proj_att.id])],
+        })
+        quotation.action_confirm()
+        quotation.write({"name": "S00032", "unrevisioned_name": "S00032", "revision_number": 0})
+
+        estimation = self.env["petroraq.estimation"].create({
+            "partner_id": self.partner.id,
+            "sale_order_id": quotation.id,
+        })
+        quotation.with_context(skip_confirmation_approval_reset=True).write({
+            "estimation_id": estimation.id,
+        })
+        product = quotation.order_line.filtered(lambda l: l.product_id)[:1].product_id
+        self.env["petroraq.estimation.line"].with_context(allow_estimation_write=True).create({
+            "estimation_id": estimation.id,
+            "section_type": "material",
+            "product_id": product.id,
+            "quantity": 2.0,
+            "unit_cost": 100.0,
+        })
+
+        # First revision -> S00032-R1
+        quotation.action_revise_so()
+        rev1_est = estimation.current_revision_id
+        rev1_quo = rev1_est._ensure_sale_order()
+        self._prepare_confirmable_quotation(rev1_quo)
+        rev1_quo.action_confirm()
+        self.assertEqual(rev1_quo.name, "S00032-R1")
+        self.assertEqual(rev1_quo.revision_number, 1)
+
+        # Second revision -> S00032-R2 (must not collide with revision_number=1)
+        rev1_quo.action_revise_so()
+        rev2_est = rev1_est.current_revision_id
+        rev2_quo = rev2_est._ensure_sale_order()
+        self._prepare_confirmable_quotation(rev2_quo)
+        rev2_quo.action_confirm()
+        self.assertEqual(rev2_quo.name, "S00032-R2")
+        self.assertEqual(rev2_quo.revision_number, 2)
+
+
 
 
 
