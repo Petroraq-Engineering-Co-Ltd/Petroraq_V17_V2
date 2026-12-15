@@ -565,6 +565,7 @@ class SaleOrder(models.Model):
                 "message": _("Quotation products were synced from the linked estimation."),
                 "type": "success",
                 "sticky": False,
+                "next": {"type": "ir.actions.client", "tag": "reload"},
             },
         }
 
@@ -1795,7 +1796,7 @@ class SaleOrder(models.Model):
             ("name", "=like", f"{base_so_name}%"),
             ("unrevisioned_name", "=", base_so_name),
             ("company_id", "=", self.company_id.id),
-        ]).filtered(lambda o: "-SO-" in (o.name or ""))
+        ]).filtered(lambda o: "-SQ-" not in (o.name or ""))
 
         existing_so_revs = [0]
         for rec in so_records:
@@ -2081,7 +2082,10 @@ class SaleOrder(models.Model):
                     prev_wo._create_revision_for_sale_order(order)
                 elif order.work_order_id:
                     try:
-                        order._sync_work_order_from_quotation(order.work_order_id)
+                        if order.estimation_id:
+                            order.estimation_id._sync_work_order_from_estimation(order.work_order_id)
+                        else:
+                            order._sync_work_order_from_quotation(order.work_order_id)
                     except Exception:
                         pass
 
@@ -2347,7 +2351,10 @@ class SaleOrder(models.Model):
             raise UserError(_("Only users in the Work Order / Estimation group can sync Work Orders."))
         if not self.work_order_id:
             raise UserError(_("No Work Order is linked to this quotation."))
-        self._sync_work_order_from_quotation(self.work_order_id)
+        if self.estimation_id:
+            self.estimation_id._sync_work_order_from_estimation(self.work_order_id)
+        else:
+            self._sync_work_order_from_quotation(self.work_order_id)
         return {
             "type": "ir.actions.act_window",
             "name": _("Work Order"),

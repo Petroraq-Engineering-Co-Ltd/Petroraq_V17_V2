@@ -795,6 +795,11 @@ class PRWorkOrder(models.Model):
             if "final_grand_total" in new_sale_order._fields and new_sale_order.final_grand_total
             else new_sale_order.amount_total
         )
+        estimation = (
+            new_sale_order.estimation_id
+            if "estimation_id" in new_sale_order._fields and new_sale_order.estimation_id
+            else False
+        )
         wo_vals = {
             "name": new_name,
             "unrevisioned_name": base_name,
@@ -809,6 +814,15 @@ class PRWorkOrder(models.Model):
             "state": "draft",
             "expense_bucket_id": False,
         }
+        if estimation:
+            if "overhead_percent" in self._fields:
+                wo_vals["overhead_percent"] = estimation.overhead_percent or 0.0
+            if "risk_percent" in self._fields:
+                wo_vals["risk_percent"] = estimation.risk_percent or 0.0
+            if "profit_percent" in self._fields:
+                wo_vals["profit_percent"] = estimation.profit_percent or 0.0
+            if "last_source_sync_date" in self._fields:
+                wo_vals["last_source_sync_date"] = fields.Datetime.now()
         new_wo = self.env["pr.work.order"].sudo().create(wo_vals)
         att_write_vals = {}
         for fname in ("drawings_attachment_ids", "scope_attachment_ids", "boq_attachment_ids"):
@@ -827,21 +841,34 @@ class PRWorkOrder(models.Model):
             for cc in self.cost_center_ids.filtered("analytic_account_id")
             if cc.section_name
         }
-        section_amounts = (
-            new_sale_order._get_quotation_section_amounts()
-            if hasattr(new_sale_order, "_get_quotation_section_amounts")
-            else {}
-        )
-        if not section_amounts:
-            current_section = False
-            for line in new_sale_order.order_line.sorted(lambda l: (l.sequence, l.id)):
-                if line.display_type == "line_section":
-                    current_section = line.name
-                    section_amounts.setdefault(current_section, 0.0)
-                elif not line.display_type and not line.is_downpayment and line.product_id:
-                    sec = current_section or _("General")
-                    cost = line.cost_price_unit if "cost_price_unit" in line._fields and line.cost_price_unit else line.price_unit
-                    section_amounts[sec] = section_amounts.get(sec, 0.0) + (cost or 0.0) * (line.product_uom_qty or 0.0)
+        if estimation:
+            est_section_amounts = estimation._get_estimation_section_amounts()
+            active_sections = {
+                estimation._get_estimation_section_name(line.section_type)
+                for line in estimation.line_ids
+                if line.section_type
+            }
+            section_amounts = {
+                sec_name: amt
+                for sec_name, amt in est_section_amounts.items()
+                if sec_name in active_sections
+            }
+        else:
+            section_amounts = (
+                new_sale_order._get_quotation_section_amounts()
+                if hasattr(new_sale_order, "_get_quotation_section_amounts")
+                else {}
+            )
+            if not section_amounts:
+                current_section = False
+                for line in new_sale_order.order_line.sorted(lambda l: (l.sequence, l.id)):
+                    if line.display_type == "line_section":
+                        current_section = line.name
+                        section_amounts.setdefault(current_section, 0.0)
+                    elif not line.display_type and not line.is_downpayment and line.product_id:
+                        sec = current_section or _("General")
+                        cost = line.cost_price_unit if "cost_price_unit" in line._fields and line.cost_price_unit else line.price_unit
+                        section_amounts[sec] = section_amounts.get(sec, 0.0) + (cost or 0.0) * (line.product_uom_qty or 0.0)
 
         analytic_model = self.env["account.analytic.account"].sudo()
         wo_cc_model = self.env["pr.work.order.cost.center"].sudo()
@@ -872,8 +899,10 @@ class PRWorkOrder(models.Model):
                 "partner_id": new_sale_order.partner_id.id,
             })
 
-        # Populate BOQ lines from the revised Sale Order
-        if hasattr(new_sale_order, "_prepare_work_order_boq_lines_from_quotation"):
+        # Populate BOQ lines from the Estimation when available, otherwise from the revised Sale Order
+        if estimation and hasattr(estimation, "_prepare_work_order_boq_lines"):
+            boq_vals_list = estimation._prepare_work_order_boq_lines(new_wo)
+        elif hasattr(new_sale_order, "_prepare_work_order_boq_lines_from_quotation"):
             boq_vals_list = new_sale_order._prepare_work_order_boq_lines_from_quotation()
         else:
             boq_vals_list = []
@@ -910,7 +939,20 @@ class PRWorkOrder(models.Model):
             boq_vals.setdefault("sequence", seq * 10)
             self.env["pr.work.order.boq"].sudo().create(boq_vals)
 
+        if estimation and new_wo.project_id:
+            existing_task_names = set(self.task_ids.mapped("name"))
+            for section_name in section_amounts:
+                if section_name not in existing_task_names:
+                    self.env["project.task"].sudo().create({
+                        "name": section_name,
+                        "project_id": new_wo.project_id.id,
+                        "work_order_id": new_wo.id,
+                        "company_id": new_wo.company_id.id,
+                    })
+
         new_sale_order.sudo().write({"work_order_id": new_wo.id})
+        if estimation:
+            estimation.with_context(allow_estimation_write=True).sudo().write({"work_order_id": new_wo.id})
         self.message_post(body=_(
             "Draft Work Order revision %(new)s created from Sales Order revision %(so)s."
         ) % {"new": new_wo.name, "so": new_sale_order.name})
