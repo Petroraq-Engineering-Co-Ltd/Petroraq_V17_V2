@@ -143,6 +143,10 @@ class PetroraqEstimation(models.Model):
         string="Has Previous Quotation",
         compute="_compute_has_previous_quotation",
     )
+    has_previous_work_order = fields.Boolean(
+        string="Has Previous Work Order",
+        compute="_compute_has_previous_work_order",
+    )
 
     material_total = fields.Monetary(
         string="Material Total",
@@ -269,6 +273,15 @@ class PetroraqEstimation(models.Model):
     def _compute_has_previous_quotation(self):
         for record in self:
             record.has_previous_quotation = bool(record._get_previous_revision_sale_order())
+
+    @api.depends(
+        "old_revision_ids.work_order_id",
+        "old_revision_ids.sale_order_id.work_order_id",
+        "sale_order_id.old_revision_ids.work_order_id",
+    )
+    def _compute_has_previous_work_order(self):
+        for record in self:
+            record.has_previous_work_order = bool(record._get_previous_revision_work_order())
 
     def write(self, vals):
         self._ensure_unlocked()
@@ -589,6 +602,28 @@ class PetroraqEstimation(models.Model):
             key=lambda r: (r.revision_number or 0, r.id)
         )[-1]
         return previous_revision.sale_order_id
+
+    def _get_previous_revision_work_order(self):
+        self.ensure_one()
+        est_revs = self.env["petroraq.estimation"].with_context(active_test=False).search([
+            ("current_revision_id", "=", self.id),
+        ])
+        work_orders = est_revs.mapped("work_order_id") | est_revs.mapped("sale_order_id.work_order_id")
+        so_ids = set(est_revs.mapped("sale_order_id").ids)
+        if self.sale_order_id:
+            so_revs = self.env["sale.order"].with_context(active_test=False).search([
+                ("current_revision_id", "=", self.sale_order_id.id),
+            ])
+            work_orders |= so_revs.mapped("work_order_id")
+            so_ids.add(self.sale_order_id.id)
+            so_ids.update(so_revs.ids)
+        if so_ids:
+            work_orders |= self.env["pr.work.order"].sudo().search([
+                ("sale_order_id", "in", list(so_ids)),
+            ])
+        if not work_orders:
+            return False
+        return work_orders.sorted(key=lambda w: (w.revision_number or 0, w.id))[-1]
 
     def _prepare_work_order_boq_lines(self, work_order):
         precision_qty = self.env["decimal.precision"].precision_get("Product Unit of Measure")

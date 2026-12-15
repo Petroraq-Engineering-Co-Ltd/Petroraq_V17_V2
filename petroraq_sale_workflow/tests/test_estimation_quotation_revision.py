@@ -1117,6 +1117,61 @@ class TestEstimationQuotationRevision(TransactionCase):
         self.assertEqual(rev2_quo.name, "S00032-R2")
         self.assertEqual(rev2_quo.revision_number, 2)
 
+    def test_has_previous_work_order_button_toggle(self):
+        view = self.env.ref("petroraq_sale_workflow.view_petroraq_estimation_form")
+        self.assertIn('string="Create Work Order"', view.arch)
+        self.assertIn('string="Revise WO"', view.arch)
+        self.assertIn("has_previous_work_order", view.arch)
+
+        quotation = self._prepare_confirmable_quotation()
+        construction_term = self.env.ref("petroraq_sale_workflow.payment_term_15_days")
+        proj_att = self.env["ir.attachment"].create({
+            "name": "wo_toggle_doc.pdf",
+            "datas": "JVBERi0xLjQK",
+            "mimetype": "application/pdf",
+        })
+        quotation.with_context(skip_confirmation_approval_reset=True).write({
+            "inquiry_type": "construction",
+            "payment_term_id": construction_term.id,
+            "project_attachment_ids": [(6, 0, [proj_att.id])],
+        })
+        quotation.action_confirm()
+
+        project = self.env["project.project"].create({
+            "name": "WO Toggle Test Project",
+            "partner_id": self.partner.id,
+        })
+        estimation = self.env["petroraq.estimation"].create({
+            "partner_id": self.partner.id,
+            "sale_order_id": quotation.id,
+        })
+        product = quotation.order_line.filtered(lambda l: l.product_id)[:1].product_id
+        self.env["petroraq.estimation.line"].with_context(allow_estimation_write=True).create({
+            "estimation_id": estimation.id,
+            "section_type": "material",
+            "product_id": product.id,
+            "quantity": 2.0,
+            "unit_cost": 100.0,
+        })
+        quotation.with_context(skip_confirmation_approval_reset=True).write({
+            "estimation_id": estimation.id,
+            "project_id": project.id,
+        })
+        self.assertFalse(estimation.has_previous_work_order)
+
+        # Create draft WO on initial estimation
+        wo_action = estimation.action_create_work_order()
+        wo_0 = self.env["pr.work.order"].browse(wo_action["res_id"])
+        self.assertEqual(wo_0.state, "draft")
+
+        # Revise SO/Estimation -> cancels draft WO-0, revised estimation has no WO yet
+        quotation.action_revise_so()
+        rev_est = estimation.current_revision_id
+        self.assertEqual(wo_0.state, "cancel")
+        self.assertFalse(rev_est.work_order_id)
+        self.assertTrue(rev_est.has_previous_work_order)
+
+
 
 
 

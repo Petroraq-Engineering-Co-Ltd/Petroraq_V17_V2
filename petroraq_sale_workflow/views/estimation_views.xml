@@ -28,6 +28,7 @@
                     <field name="sync_work_order_id" invisible="1"/>
                     <field name="has_old_revisions" invisible="1"/>
                     <field name="has_previous_quotation" invisible="1"/>
+                    <field name="has_previous_work_order" invisible="1"/>
                     <button name="create_revision"
                             type="object"
                             string="New Revision"
@@ -54,7 +55,12 @@
                             type="object"
                             string="Create Work Order"
                             class="btn-primary"
-                            invisible="work_order_id or sale_order_state != 'sale'"/>
+                            invisible="work_order_id or sale_order_state != 'sale' or has_previous_work_order"/>
+                    <button name="action_create_work_order"
+                            type="object"
+                            string="Revise WO"
+                            class="btn-primary"
+                            invisible="work_order_id or sale_order_state != 'sale' or not has_previous_work_order"/>
                     <button name="action_sync_work_order"
                             type="object"
                             string="Sync Work Order"
