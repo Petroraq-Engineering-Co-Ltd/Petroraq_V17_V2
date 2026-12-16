@@ -4,11 +4,15 @@
     <template id="sales_report" inherit_id="sale.report_saleorder_document">
         <xpath expr="//table[hasclass('table')]//tr//th[@name='th_description']"
                position="before">
-            <th name="th_sequence" class="text-start">#</th>
+            <th name="th_sequence" class="text-center">
+                Sr. No.
+                <span class="text-muted">/</span>
+                <span style="direction:rtl;">رقم التسلسل</span>
+            </th>
         </xpath>
         <xpath expr="//tbody[hasclass('sale_tbody')]//tr//td[@name='td_name']"
                position="before">
-            <td name="td_sequence">
+            <td name="td_sequence" class="text-center">
                 <span t-esc="line.sequence_number"/>
             </td>
         </xpath>
