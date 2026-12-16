@@ -13,8 +13,9 @@
 
                     <group string="Retention">
                         <group>
-                            <field name="retention_percent"/>
-                            <field name="retention_amount_total"/>
+                            <field name="retention_base" readonly="state in ('sale', 'done', 'cancel') or locked"/>
+                            <field name="retention_percent" readonly="state in ('sale', 'done', 'cancel') or locked"/>
+                            <field name="retention_amount_total" readonly="state in ('sale', 'done', 'cancel') or locked"/>
                         </group>
                         <group>
                             <field name="retention_withheld_total" readonly="1"/>
