@@ -166,7 +166,7 @@
         <xpath expr="//td[@name='td_quantity']" position="replace">
             <td name="td_quantity" class="text-end">
                 <t t-set="qty_raw" t-value="line.product_uom_qty or 0.0"/>
-                <t t-set="qty_str" t-value="'%.8f' % qty_raw"/>
+                <t t-set="qty_str" t-value="'{:,.8f}'.format(qty_raw)"/>
                 <t t-set="qty_clean" t-value="qty_str.rstrip('0').rstrip('.') if '.' in qty_str else qty_str"/>
                 <span t-esc="qty_clean"/>
             </td>
@@ -214,7 +214,10 @@
                 text-align: center !important;
                 vertical-align: middle !important;
                 }
-                .o_main_table tbody td[name="td_name"],
+                .o_main_table tbody td[name="td_name"] {
+                text-align: justify !important;
+                text-justify: inter-word;
+                }
                 .o_main_table tbody td[name="td_section_line"],
                 .o_main_table tbody td[name="td_note_line"] {
                 text-align: left !important;

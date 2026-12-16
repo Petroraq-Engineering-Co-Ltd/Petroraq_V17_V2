@@ -49,7 +49,7 @@
 .pr-invoice .o_pr_invoice_lines th {background:#edf0f5; text-align:center !important; border:1px solid #555;}
 .pr-invoice .o_pr_invoice_lines td {border:1px solid #777; text-align:right;}
 .pr-invoice .o_pr_invoice_lines tr {page-break-inside:avoid;}
-.pr-invoice .o_pr_invoice_lines .description {text-align:left !important;}
+.pr-invoice .o_pr_invoice_lines .description {text-align:justify !important; text-justify:inter-word;}
 .pr-invoice .o_pr_invoice_lines td.text-center {text-align:center !important;}
 .pr-invoice .o_pr_invoice_lines td.text-end {text-align:right !important;}
 .pr-invoice .description span {white-space:pre-line;}
