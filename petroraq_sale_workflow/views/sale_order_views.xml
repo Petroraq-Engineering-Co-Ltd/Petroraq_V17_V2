@@ -36,6 +36,7 @@
                 <field name="show_reject_button" invisible="1"/>
                 <field name="can_refund_remaining_dp" invisible="1"/>
                 <field name="work_order_id" invisible="1"/>
+                <field name="inquiry_type" readonly="1" invisible="1"/>
                 <!--                <field name="manager_approver_id" modifiers="{'invisible': True}"/>-->
                 <!--                <field name="md_approver_id" modifiers="{'invisible': True}"/>-->
                 <!--                <field name="show_manager_approve_button" modifiers="{'invisible': True}"/>-->
@@ -387,7 +388,6 @@
             </xpath>
 
             <xpath expr="//group[@name='sale_total']" position="replace">
-                <field name="inquiry_type" readonly="1" invisible="1"/>
                 <group class="oe_subtotal_footer o_petroraq_totals" colspan="2" name="sale_total">
                     <div class="o_petroraq_total_row o_petroraq_total_plain" invisible="inquiry_type != 'trading'">
                         <span class="o_petroraq_total_label">Total</span>
