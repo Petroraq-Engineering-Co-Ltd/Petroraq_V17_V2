@@ -393,6 +393,8 @@
                                                             </td>
                             </tr>
                             <t t-set="fixed_payable" t-value="o.amount_total - (o.retention_deduct_amount or 0.0)"/>
+                            <t t-set="has_retention_tax" t-value="not o.currency_id.is_zero(o.retention_tax_amount or 0.0)"/>
+                            <t t-set="retention_display_amount" t-value="o.retention_untaxed_amount if has_retention_tax else o.retention_deduct_amount"/>
                             <tr t-if="not o.currency_id.is_zero(o.retention_deduct_amount or 0.0)">
                                 <td width="35%" style="border:1px solid #000000;">
                                                                 Retention
@@ -405,7 +407,7 @@
                                 <td width="23%" style="text-align:center;border:1px solid #000000">
                                     <span>
                                                                     -
-                                                                    <t t-esc="abs(o.retention_deduct_amount)" t-options="{&quot;widget&quot;: &quot;monetary&quot;, &quot;display_currency&quot;: o.currency_id}"/>
+                                                                    <t t-esc="abs(retention_display_amount)" t-options="{&quot;widget&quot;: &quot;monetary&quot;, &quot;display_currency&quot;: o.currency_id}"/>
                                     </span>
                                 </td>
                                 <td width="42%" style="text-align:right;border:1px solid #000000">
@@ -420,6 +422,16 @@
                                                                 خصم الاستبقاء
 
                                                             </td>
+                            </tr>
+                            <tr t-if="not o.currency_id.is_zero(o.retention_deduct_amount or 0.0) and has_retention_tax">
+                                <td width="35%" style="border:1px solid #000000;">Retention VAT</td>
+                                <td width="23%" style="text-align:center;border:1px solid #000000">
+                                    <span>
+                                        -
+                                        <t t-esc="abs(o.retention_tax_amount)" t-options="{&quot;widget&quot;: &quot;monetary&quot;, &quot;display_currency&quot;: o.currency_id}"/>
+                                    </span>
+                                </td>
+                                <td width="42%" style="text-align:right;border:1px solid #000000">ضريبة خصم الاستبقاء</td>
                             </tr>
                             <tr t-if="not o.currency_id.is_zero(o.retention_deduct_amount or 0.0)">
                                 <td width="35%" style="border:1px solid #000000;">Payable after retention</td>

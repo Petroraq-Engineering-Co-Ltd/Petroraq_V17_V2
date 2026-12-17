@@ -192,6 +192,8 @@ class TestPetroRetention(TransactionCase):
             }
         )
         self.assertAlmostEqual(inv_untaxed.retention_deduct_amount, 115.0)
+        self.assertAlmostEqual(inv_untaxed.retention_untaxed_amount, 100.0)
+        self.assertAlmostEqual(inv_untaxed.retention_tax_amount, 15.0)
 
         # Switch to taxed -> calculates retention without tax (amount_untaxed = 1000.0)
         order.retention_base = "taxed"
@@ -223,6 +225,8 @@ class TestPetroRetention(TransactionCase):
             }
         )
         self.assertAlmostEqual(move.retention_deduct_amount, 200.0)
+        self.assertAlmostEqual(move.retention_untaxed_amount, 200.0)
+        self.assertAlmostEqual(move.retention_tax_amount, 0.0)
         move.write({"state": "posted"})
         self.assertAlmostEqual(order.retention_withheld_total, 200.0)
         self.assertAlmostEqual(order.retention_remaining, 0.0)

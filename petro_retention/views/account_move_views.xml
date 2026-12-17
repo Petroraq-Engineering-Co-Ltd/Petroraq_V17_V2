@@ -8,6 +8,8 @@
             <xpath expr="//field[@name='amount_total']" position="after">
                 <field name="retention_deduct_amount" readonly="1"
                        invisible="retention_deduct_amount == 0.0"/>
+                <field name="retention_tax_amount" readonly="1"
+                       invisible="retention_tax_amount == 0.0"/>
             </xpath>
             <xpath expr="//group[hasclass('oe_subtotal_footer')]/field[@name='amount_residual']" position="after">
                 <field name="amount_due_after_retention"
