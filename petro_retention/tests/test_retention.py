@@ -152,3 +152,56 @@ class TestPetroRetention(TransactionCase):
         inv2.write({"state": "posted"})
         self.assertAlmostEqual(order.retention_withheld_total, 100.0)
         self.assertAlmostEqual(order.retention_remaining, 0.0)
+
+    def test_retention_base_taxed_vs_untaxed(self):
+        tax = self.env["account.tax"].create(
+            {
+                "name": "Retention Test VAT 15%",
+                "amount": 15.0,
+                "amount_type": "percent",
+                "type_tax_use": "sale",
+            }
+        )
+        order = self._create_sale_order(price_unit=1000.0, qty=1.0)
+        order.order_line[0].tax_id = [(6, 0, [tax.id])]
+        self.assertAlmostEqual(order.amount_untaxed, 1000.0)
+        self.assertAlmostEqual(order.amount_total, 1150.0)
+
+        # Default is untaxed
+        self.assertEqual(order.retention_base, "untaxed")
+        order.retention_percent = 10.0
+        self.assertAlmostEqual(order.retention_amount_total, 100.0)
+
+        # Switch to taxed amount (total including tax)
+        order.retention_base = "taxed"
+        self.assertAlmostEqual(order.retention_amount_total, 115.0)
+        self.assertAlmostEqual(order.retention_remaining, 115.0)
+
+        # Inverse/onchange uses amount_total when retention_base == 'taxed'
+        order.retention_amount_total = 230.0
+        order._onchange_retention_amount_total()
+        self.assertAlmostEqual(order.retention_percent, 20.0)
+
+        move = self.env["account.move"].create(
+            {
+                "move_type": "out_invoice",
+                "partner_id": self.partner.id,
+                "invoice_line_ids": [
+                    (
+                        0,
+                        0,
+                        {
+                            "product_id": self.product.id,
+                            "quantity": 1.0,
+                            "price_unit": 1000.0,
+                            "sale_line_ids": [(6, 0, order.order_line.ids)],
+                            "tax_ids": [(6, 0, [tax.id])],
+                        },
+                    )
+                ],
+            }
+        )
+        self.assertAlmostEqual(move.retention_deduct_amount, 230.0)
+        move.write({"state": "posted"})
+        self.assertAlmostEqual(order.retention_withheld_total, 230.0)
+        self.assertAlmostEqual(order.retention_remaining, 0.0)

@@ -4,6 +4,18 @@ from odoo import api, fields, models
 class SaleOrder(models.Model):
     _inherit = "sale.order"
 
+    retention_base = fields.Selection(
+        selection=[
+            ("untaxed", "Untaxed Amount"),
+            ("taxed", "Taxed Amount"),
+        ],
+        string="Retention Base",
+        default="untaxed",
+        required=True,
+        copy=False,
+        help="Choose whether retention is calculated on the untaxed amount or the taxed (total) amount.",
+    )
+
     retention_percent = fields.Float(
         string="Retention (%)",
         digits=(16, 4),
@@ -44,11 +56,19 @@ class SaleOrder(models.Model):
     # -------------------------
     # Helpers
     # -------------------------
-    def _retention_total_amount(self):
-        """Total retention based on amount_untaxed (common in construction)."""
+    def _retention_base_amount(self):
+        """Return the order base amount (untaxed or taxed total) for retention."""
         self.ensure_one()
         currency = self.currency_id or self.company_id.currency_id
-        base = currency.round(self.amount_untaxed or 0.0)
+        if self.retention_base == "taxed":
+            return currency.round(self.amount_total or 0.0)
+        return currency.round(self.amount_untaxed or 0.0)
+
+    def _retention_total_amount(self):
+        """Total retention based on the selected retention base."""
+        self.ensure_one()
+        currency = self.currency_id or self.company_id.currency_id
+        base = self._retention_base_amount()
         return currency.round(base * (self.retention_percent or 0.0) / 100.0)
 
     def _retention_withheld_amount(self):
@@ -82,6 +102,8 @@ class SaleOrder(models.Model):
     # -------------------------
     @api.depends(
         "amount_untaxed",
+        "amount_total",
+        "retention_base",
         "retention_percent",
         "invoice_ids.state",
         "invoice_ids.move_type",
@@ -94,10 +116,10 @@ class SaleOrder(models.Model):
             order.retention_remaining = order._retention_remaining_amount()
 
     def _inverse_retention_amount_total(self):
-        """If user enters Retention Amount, compute the % from amount_untaxed."""
+        """If user enters Retention Amount, compute the % from the selected retention base."""
         for order in self:
             currency = order.currency_id or order.company_id.currency_id
-            base = currency.round(order.amount_untaxed or 0.0)
+            base = order._retention_base_amount()
             if currency.is_zero(base):
                 order.retention_percent = 0.0
                 continue
@@ -144,7 +166,8 @@ class SaleOrder(models.Model):
                 order_lines = invoice_lines.filtered(
                     lambda l: order in l.sale_line_ids.order_id
                 )
-                invoice_base = currency.round(sum(order_lines.mapped("price_subtotal")) or 0.0)
+                amount_field = "price_total" if order.retention_base == "taxed" else "price_subtotal"
+                invoice_base = currency.round(sum(order_lines.mapped(amount_field)) or 0.0)
                 if invoice_base <= 0:
                     continue
 

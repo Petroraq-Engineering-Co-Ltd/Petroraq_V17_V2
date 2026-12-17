@@ -1980,17 +1980,26 @@ class SaleOrder(models.Model):
             if line_vals:
                 new_line.sudo().write(line_vals)
 
-            # Re-link milestones pointing to old_line and preserve absolute qty
+            # Copy milestones to new_line (preserving old_line's milestones on the previous SO)
             milestones = Milestone.search([("sale_line_id", "=", old_line.id)])
             qty_changed = (
                 float_compare(new_line.product_uom_qty, old_line.product_uom_qty, precision_digits=precision_qty) != 0
             )
             for milestone in milestones:
                 old_delivered_qty = milestone.product_uom_qty
-                ms_vals = {"sale_line_id": new_line.id}
-                if qty_changed and new_line.product_uom_qty > 0:
-                    ms_vals["quantity_percentage"] = min(1.0, max(0.0, old_delivered_qty / new_line.product_uom_qty))
-                milestone.write(ms_vals)
+                copy_vals = {
+                    "sale_line_id": new_line.id,
+                    "deadline": milestone.deadline,
+                    "is_reached": milestone.is_reached,
+                    "quantity_percentage": (
+                        min(1.0, max(0.0, old_delivered_qty / new_line.product_uom_qty))
+                        if qty_changed and new_line.product_uom_qty > 0
+                        else milestone.quantity_percentage
+                    ),
+                }
+                new_milestone = milestone.copy(copy_vals)
+                if milestone.task_ids:
+                    milestone.task_ids.sudo().write({"milestone_id": new_milestone.id})
 
     def _relink_tasks_after_confirm(self, existing_so):
         """Re-link project.project.sale_line_id and project.task records from

@@ -15,7 +15,9 @@ class AccountMove(models.Model):
 
     @api.depends(
         "invoice_line_ids.price_subtotal",
+        "invoice_line_ids.price_total",
         "invoice_line_ids.display_type",
+        "invoice_line_ids.sale_line_ids.order_id.retention_base",
         "invoice_line_ids.sale_line_ids.order_id.retention_percent",
         "invoice_line_ids.sale_line_ids.order_id.retention_amount_total",
         "invoice_line_ids.sale_line_ids.is_downpayment",
@@ -43,7 +45,8 @@ class AccountMove(models.Model):
             retention_total = 0.0
             for so in sale_orders:
                 order_lines = valid_lines.filtered(lambda l: so in l.sale_line_ids.order_id)
-                base = currency.round(sum(order_lines.mapped("price_subtotal")) or 0.0)
+                amount_field = "price_total" if so.retention_base == "taxed" else "price_subtotal"
+                base = currency.round(sum(order_lines.mapped(amount_field)) or 0.0)
                 if base <= 0.0:
                     continue
 

@@ -141,7 +141,7 @@
         <!--        </xpath>-->
 
         <xpath expr="//th[@name='th_description']" position="replace">
-            <th name="th_description" class="text-start">
+            <th name="th_description">
                 Description
                 <span class="text-muted">/</span>
                 <span style="direction:rtl;">الوصف</span>
@@ -149,14 +149,14 @@
         </xpath>
 
         <xpath expr="//th[@name='th_quantity']" position="replace">
-            <th name="th_quantity" class="text-end">
+            <th name="th_quantity">
                 Qty
                 <span class="text-muted">/</span>
                 <span style="direction:rtl;">الكمية</span>
             </th>
         </xpath>
         <xpath expr="//th[@name='th_quantity']" position="after">
-            <th name="th_unit" class="text-start">
+            <th name="th_unit">
                 Unit
                 <span class="text-muted">/</span>
                 <span style="direction:rtl;">الوحدة</span>
@@ -166,7 +166,7 @@
         <xpath expr="//td[@name='td_quantity']" position="replace">
             <td name="td_quantity" class="text-end">
                 <t t-set="qty_raw" t-value="line.product_uom_qty or 0.0"/>
-                <t t-set="qty_str" t-value="'%.8f' % qty_raw"/>
+                <t t-set="qty_str" t-value="'{:,.8f}'.format(qty_raw)"/>
                 <t t-set="qty_clean" t-value="qty_str.rstrip('0').rstrip('.') if '.' in qty_str else qty_str"/>
                 <span t-esc="qty_clean"/>
             </td>
@@ -174,13 +174,13 @@
 
 
         <xpath expr="//td[@name='td_quantity']" position="after">
-            <td name="td_unit" class="text-start">
+            <td name="td_unit" class="text-center">
                 <span t-field="line.product_uom">Units</span>
             </td>
         </xpath>
 
         <xpath expr="//th[@name='th_priceunit']" position="replace">
-            <th name="th_priceunit" class="text-end">
+            <th name="th_priceunit">
                 Unit Price
                 <span class="text-muted">/</span>
                 <span style="direction:rtl;">سعر الوحدة</span>
@@ -188,7 +188,7 @@
         </xpath>
 
         <xpath expr="//th[@name='th_subtotal']" position="replace">
-            <th name="th_subtotal" class="text-end">
+            <th name="th_subtotal">
                 Total
                 <span class="text-muted">/</span>
                 <span style="direction:rtl;">الإجمالي</span>
@@ -207,9 +207,28 @@
                 border: 1px solid #000 !important;
                 padding-top: 6px !important;
                 padding-bottom: 6px !important;
+                vertical-align: middle !important;
                 }
                 .o_main_table thead th {
                 background: #dbdbd9 !important; /* like your invoice header */
+                text-align: center !important;
+                vertical-align: middle !important;
+                }
+                .o_main_table tbody td[name="td_name"] {
+                text-align: justify !important;
+                text-justify: inter-word;
+                }
+                .o_main_table tbody td[name="td_section_line"],
+                .o_main_table tbody td[name="td_note_line"] {
+                text-align: left !important;
+                }
+                .o_main_table tbody td[name="td_sequence"],
+                .o_main_table tbody td[name="td_unit"] {
+                text-align: center !important;
+                }
+                .o_main_table tbody td.text-end,
+                .o_main_table tbody tr.is-subtotal td {
+                text-align: right !important;
                 }
                 .o_main_table tbody tr.section td {
                 background: #f1f1f1 !important;
@@ -220,69 +239,6 @@
         <xpath expr="//div[@id='total']//table" position="attributes">
             <attribute name="class">table table-sm table-bordered o_petroraq_totals_table</attribute>
         </xpath>
-
-
-        <!--        <xpath expr="//div[contains(concat(' ', normalize-space(@class), ' '), ' page ')]" position="inside">-->
-
-        <!--            <div t-if="env.context.get('proforma', False) or is_pro_forma"-->
-        <!--                 style="margin-top:20px; font-family:'DroidArabicNaskh'; font-size:17px;">-->
-        <!--                <table class="table table-borderless" style="line-height:0.9;">-->
-        <!--                    <tr>-->
-        <!--                        <td width="45%" style="text-align:left;">-->
-        <!--                            <b>Make all cheques payable to:</b>-->
-        <!--                        </td>-->
-        <!--                        <td width="55%" style="text-align:right;">-->
-        <!--                            <b>تصدر جميع الشيكات الى الحساب الآتي :</b>-->
-        <!--                        </td>-->
-        <!--                    </tr>-->
-        <!--                </table>-->
-
-        <!--                <table class="table table-borderless" style="margin-top:-10px; line-height:0.9;">-->
-        <!--                    <tr>-->
-        <!--                        <td width="15%" style="text-align:left;">Account Title:</td>-->
-        <!--                        <td width="25%" style="text-align:left;">Petroraq Engineering Co. Ltd.</td>-->
-        <!--                        <td width="55%" style="text-align:right;">شركة بيتروراق انجنيرنج-->
-        <!--                            المحدودة-->
-        <!--                        </td>-->
-        <!--                        <td width="55%" style="text-align:right;">عنوان الحساب :-->
-        <!--                        </td>-->
-
-        <!--                    </tr>-->
-        <!--                    <tr>-->
-        <!--                        <td style="text-align:left;">Bank:</td>-->
-        <!--                        <td style="text-align:left;">Arab National Bank</td>-->
-        <!--                        <td style="text-align:right;">البنك العربي الوطني</td>-->
-        <!--                        <td style="text-align:right;">البنك:</td>-->
-        <!--                    </tr>-->
-        <!--                    <tr>-->
-        <!--                        <td style="text-align:left;">A/C No:</td>-->
-        <!--                        <td style="text-align:left;">108095635470015</td>-->
-        <!--                        <td style="text-align:right;">١٠٨٠٩٥٦٣٥٤٧٠٠١٥-->
-        <!--                        </td>-->
-        <!--                        <td style="text-align:right;">رقم الحساب:</td>-->
-        <!--                    </tr>-->
-        <!--                    <tr>-->
-        <!--                        <td style="text-align:left;">IBAN No:</td>-->
-        <!--                        <td style="text-align:left;">SA1930400108095635470015</td>-->
-        <!--                        <td style="text-align:right;">SA١٩٣٠٤٠٠١٠٨٠٩٥٦٣٥٤٧٠٠١٥</td>-->
-        <!--                        <td style="text-align:right;">رقم الآيبان:</td>-->
-        <!--                    </tr>-->
-        <!--                    <tr>-->
-        <!--                        <td style="text-align:left;">Branch:</td>-->
-        <!--                        <td style="text-align:left;">Al-Jubail</td>-->
-        <!--                        <td style="text-align:right;">الجبيل</td>-->
-        <!--                        <td style="text-align:right;">فرع:</td>-->
-        <!--                    </tr>-->
-        <!--                    <tr>-->
-        <!--                        <td style="text-align:left;">SWIFT Code:</td>-->
-        <!--                        <td style="text-align:left;">ARNBSARI</td>-->
-        <!--                        <td style="text-align:right;">ARNBSARI</td>-->
-        <!--                        <td style="text-align:right;">رمز السويفت:</td>-->
-        <!--                    </tr>-->
-        <!--                </table>-->
-        <!--            </div>-->
-
-        <!--        </xpath>-->
 
     </template>
 </odoo>

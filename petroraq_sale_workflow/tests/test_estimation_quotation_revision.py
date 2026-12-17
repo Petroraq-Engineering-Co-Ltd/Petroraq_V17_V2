@@ -1171,6 +1171,69 @@ class TestEstimationQuotationRevision(TransactionCase):
         self.assertFalse(rev_est.work_order_id)
         self.assertTrue(rev_est.has_previous_work_order)
 
+    def test_so_revision_preserves_milestones_on_previous_order(self):
+        service_product = self.env["product.product"].create({
+            "name": "Milestone Service",
+            "type": "service",
+            "invoice_policy": "delivery",
+            "service_type": "milestones",
+            "service_tracking": "project_only",
+            "list_price": 100.0,
+        })
+        quotation = self._prepare_confirmable_quotation()
+        quotation.order_line.unlink()
+        line = self.env["sale.order.line"].create({
+            "order_id": quotation.id,
+            "product_id": service_product.id,
+            "product_uom_qty": 10.0,
+            "price_unit": 100.0,
+        })
+        quotation.action_confirm()
+        project = quotation.project_id
+        self.assertTrue(project)
+
+        ms_reached = self.env["project.milestone"].create({
+            "name": "Phase 1 (50%)",
+            "project_id": project.id,
+            "sale_line_id": line.id,
+            "quantity_percentage": 0.5,
+            "is_reached": True,
+        })
+        ms_pending = self.env["project.milestone"].create({
+            "name": "Phase 2 (50%)",
+            "project_id": project.id,
+            "sale_line_id": line.id,
+            "quantity_percentage": 0.5,
+            "is_reached": False,
+        })
+        task = self.env["project.task"].create({
+            "name": "Milestone Task",
+            "project_id": project.id,
+            "sale_line_id": line.id,
+            "sale_order_id": quotation.id,
+            "milestone_id": ms_reached.id,
+        })
+
+        # Create direct revision, increase qty to 20.0, and confirm
+        rev_action = quotation._create_direct_quotation_revision()
+        rev_quo = self.env["sale.order"].browse(rev_action["res_id"])
+        rev_quo.order_line[0].write({"product_uom_qty": 20.0})
+        self._prepare_confirmable_quotation(rev_quo)
+        rev_quo.action_confirm()
+
+        # Previous SO must still keep its original milestones
+        old_milestones = self.env["project.milestone"].search([("sale_line_id", "=", line.id)])
+        self.assertSetEqual(set(old_milestones.ids), {ms_reached.id, ms_pending.id})
+
+        # New SO revision must have copied milestones with preserved delivered qty (5.0 / 20.0 = 0.25)
+        new_line = rev_quo.order_line.filtered(lambda l: not l.display_type and not l.is_downpayment)[:1]
+        new_milestones = self.env["project.milestone"].search([("sale_line_id", "=", new_line.id)])
+        self.assertEqual(len(new_milestones), 2)
+        new_reached = new_milestones.filtered("is_reached")
+        self.assertEqual(len(new_reached), 1)
+        self.assertAlmostEqual(new_reached.quantity_percentage, 0.25)
+        self.assertEqual(task.milestone_id, new_reached)
+
 
 
 

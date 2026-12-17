@@ -45,10 +45,13 @@
 .pr-invoice .table-borderless div {margin:0; padding:0; line-height:1.15;}
 .pr-invoice .o_pr_invoice_lines {font-size:14px; margin-bottom:12px;}
 .pr-invoice .o_pr_invoice_lines thead {display:table-header-group;}
-.pr-invoice .o_pr_invoice_lines th {background:#edf0f5; text-align:center; border:1px solid #555;}
+.pr-invoice .o_pr_invoice_lines th, .pr-invoice .o_pr_invoice_lines td {vertical-align:middle !important;}
+.pr-invoice .o_pr_invoice_lines th {background:#edf0f5; text-align:center !important; border:1px solid #555;}
 .pr-invoice .o_pr_invoice_lines td {border:1px solid #777; text-align:right;}
 .pr-invoice .o_pr_invoice_lines tr {page-break-inside:avoid;}
-.pr-invoice .o_pr_invoice_lines .description {text-align:left;}
+.pr-invoice .o_pr_invoice_lines .description {text-align:justify !important; text-justify:inter-word;}
+.pr-invoice .o_pr_invoice_lines td.text-center {text-align:center !important;}
+.pr-invoice .o_pr_invoice_lines td.text-end {text-align:right !important;}
 .pr-invoice .description span {white-space:pre-line;}
 .pr-invoice .section-row td {background:#f0f0f0; text-align:left; font-weight:bold;}
 .pr-invoice .note-row td {text-align:left; font-style:italic;}
@@ -285,28 +288,28 @@
                                         <td class="text-center align-middle">
                                             <span t-out="line_number"/>
                                         </td>
-                                        <td class="description">
+                                        <td class="description align-middle">
                                             <span t-field="l.name"/>
                                         </td>
-                                        <td class="text-center align-middle">
+                                        <td class="text-end align-middle">
                                             <span t-field="l.quantity"/>
                                         </td>
                                         <td class="text-center align-middle">
                                             <span t-field="l.product_uom_id.name"/>
                                         </td>
-                                        <td class="text-center align-middle">
+                                        <td class="text-end align-middle">
                                             <span t-esc="l.price_unit" t-options='{"widget": "monetary", "display_currency": l.currency_id}'/>
                                         </td>
-                                        <td t-if="has_discount" class="text-center align-middle">
+                                        <td t-if="has_discount" class="text-end align-middle">
                                             <span t-out="l.discount" t-options="{'widget':'float', 'precision':2}"/>
                                         </td>
-                                        <td class="text-center align-middle">
+                                        <td class="text-end align-middle">
                                             <span t-field="l.price_subtotal"/>
                                         </td>
-                                        <td class="text-center align-middle">
+                                        <td class="text-end align-middle">
                                             <span t-out="l.price_total - l.price_subtotal" t-options="{'widget':'monetary', 'display_currency':o.currency_id}"/>
                                         </td>
-                                        <td class="text-center align-middle">
+                                        <td class="text-end align-middle">
                                             <span t-field="l.price_total"/>
                                         </td>
                                     </tr>
