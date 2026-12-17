@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+
+    <record id="project_expense_report_wizard_view" model="ir.ui.view">
+        <field name="name">project.expense.report.wizard.form</field>
+        <field name="model">project.expense.report.wizard</field>
+        <field name="arch" type="xml">
+            <form string="Project Expense Report">
+                <group>
+                    <group string="Period &amp; Work Orders / Projects">
+                        <field name="date_start"/>
+                        <field name="date_end"/>
+                        <field name="company_id" options="{'no_create': True, 'no_open': True}"/>
+                        <field name="wo_cost_center_domain" invisible="1"/>
+                        <field name="work_order_ids"
+                               widget="many2many_tags"
+                               placeholder="All Work Orders..."
+                               options="{'no_create': True, 'no_create_edit': True}"/>
+                        <field name="wo_cost_center_ids"
+                               widget="many2many_tags"
+                               domain="wo_cost_center_domain"
+                               placeholder="All WO Cost Centers..."
+                               options="{'no_create': True, 'no_create_edit': True}"/>
+                        <field name="include_analytic_fallback"/>
+                        <field name="project_ids"
+                               widget="many2many_tags"
+                               invisible="not include_analytic_fallback"
+                               placeholder="Optional Analytic Project filter..."
+                               options="{'no_create': True, 'no_create_edit': True}"/>
+                        <field name="group_by_project"/>
+                        <field name="include_draft"/>
+                    </group>
+                    <group string="Expense &amp; Source Filters">
+                        <field name="expense_category"/>
+                        <field name="cogs_subcategory"
+                               invisible="expense_category != 'cogs'"/>
+                        <field name="operating_expenses_subcategory"
+                               invisible="expense_category != 'operating_expenses'"/>
+                        <field name="account_ids"
+                               widget="many2many_tags"
+                               placeholder="All Expense / COGS Accounts..."
+                               options="{'no_create': True, 'no_create_edit': True}"/>
+                        <field name="partner_ids"
+                               widget="many2many_tags"
+                               placeholder="All Vendors / Partners..."
+                               options="{'no_create': True, 'no_create_edit': True}"/>
+                        <field name="product_categ_ids"
+                               widget="many2many_tags"
+                               placeholder="All Product Categories..."
+                               options="{'no_create': True, 'no_create_edit': True}"/>
+                        <field name="source_type"/>
+                    </group>
+                </group>
+                <footer>
+                    <button name="action_view_report"
+                            string="View Project Expenses"
+                            type="object"
+                            class="btn-primary"/>
+                    <button string="Cancel" special="cancel" class="btn-secondary"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+
+    <record id="project_expense_report_wizard_action" model="ir.actions.act_window">
+        <field name="name">Project Expense Report</field>
+        <field name="res_model">project.expense.report.wizard</field>
+        <field name="view_mode">form</field>
+        <field name="target">new</field>
+    </record>
+
+    <menuitem id="menu_project_expense_report"
+              name="Project Expense Report"
+              action="project_expense_report_wizard_action"
+              parent="pr_account.account_reports_main_menu"
+              sequence="2"/>
+
+</odoo>

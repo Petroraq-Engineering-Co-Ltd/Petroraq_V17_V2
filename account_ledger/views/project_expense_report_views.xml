@@ -1,0 +1,258 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+
+    <record id="view_project_expense_report_result_form" model="ir.ui.view">
+        <field name="name">project.expense.report.result.form</field>
+        <field name="model">project.expense.report.result</field>
+        <field name="arch" type="xml">
+            <form string="Project Expense Report" create="false" edit="false" delete="false">
+                <header>
+                    <button name="action_open_pivot_analysis"
+                            type="object"
+                            string="Pivot &amp; Graph Analysis"
+                            icon="fa-bar-chart"
+                            class="btn-primary"/>
+                    <button name="action_modify_filters"
+                            type="object"
+                            string="Modify Filters"
+                            icon="fa-filter"
+                            class="btn-secondary"/>
+                </header>
+
+                <sheet>
+                    <field name="currency_id" invisible="1"/>
+                    <div style="display: grid;
+                        grid-template-columns: repeat(2, 1fr);
+                        grid-row-gap: 10px;
+                        grid-column-gap: 20px;
+                        background: #f4f6fa;
+                        padding: 15px;
+                        border-radius: 6px;
+                        border-left: 4px solid #173b76;
+                        margin-bottom: 15px;">
+                        <div>
+                            <span style="color:#173b76; font-weight:600;">Company: </span>
+                            <field name="header_company" readonly="1"/>
+                        </div>
+                        <div>
+                            <span style="color:#173b76; font-weight:600;">Date Range: </span>
+                            <field name="header_date_range" readonly="1"/>
+                        </div>
+                        <div>
+                            <span style="color:#173b76; font-weight:600;">Work Orders: </span>
+                            <field name="header_work_orders" readonly="1"/>
+                        </div>
+                        <div>
+                            <span style="color:#173b76; font-weight:600;">WO Cost Centers: </span>
+                            <field name="header_wo_cost_centers" readonly="1"/>
+                        </div>
+                        <div style="grid-column: span 2;">
+                            <span style="color:#173b76; font-weight:600;">Applied Filters: </span>
+                            <field name="header_filters_summary" readonly="1"/>
+                        </div>
+                    </div>
+
+                    <div style="display: grid;
+                        grid-template-columns: repeat(3, 1fr);
+                        grid-column-gap: 16px;
+                        margin-bottom: 15px;">
+                        <div style="background: #eef2ff; padding: 12px 15px; border-radius: 6px; border-left: 4px solid #4f46e5;">
+                            <div style="color:#4338ca; font-size:12px; font-weight:600;">Opening Balance</div>
+                            <div style="font-size:18px; font-weight:700;">
+                                <field name="opening_balance" readonly="1"/>
+                            </div>
+                        </div>
+                        <div style="background: #f0fdf4; padding: 12px 15px; border-radius: 6px; border-left: 4px solid #16a34a;">
+                            <div style="color:#15803d; font-size:12px; font-weight:600;">Period Net Expense</div>
+                            <div style="font-size:18px; font-weight:700;">
+                                <field name="period_expense" readonly="1"/>
+                            </div>
+                        </div>
+                        <div style="background: #fff7ed; padding: 12px 15px; border-radius: 6px; border-left: 4px solid #ea580c;">
+                            <div style="color:#c2410c; font-size:12px; font-weight:600;">Closing Balance</div>
+                            <div style="font-size:18px; font-weight:700;">
+                                <field name="closing_balance" readonly="1"/>
+                            </div>
+                        </div>
+                    </div>
+
+                    <separator string="Project Expense Lines"/>
+
+                    <div class="oe_full">
+                        <field name="line_ids" nolabel="1">
+                            <tree create="false" edit="false" delete="false" limit="150"
+                                  decoration-info="is_opening" decoration-bf="is_opening">
+                                <field name="date"/>
+                                <field name="project_label"/>
+                                <field name="wo_cost_center_id" optional="show"/>
+                                <field name="source_type" optional="show"/>
+                                <field name="move_id"/>
+                                <field name="ref" optional="hide"/>
+                                <field name="partner_id" optional="show"/>
+                                <field name="expense_category" optional="hide"/>
+                                <field name="account_id"/>
+                                <field name="name"/>
+                                <field name="analytic_percentage" optional="hide"/>
+                                <field name="debit" sum="Total Debit" optional="show"/>
+                                <field name="credit" sum="Total Credit" optional="show"/>
+                                <field name="amount" sum="Period Net Expense"/>
+                                <field name="balance"/>
+                                <field name="is_opening" column_invisible="True"/>
+                                <field name="work_order_id" column_invisible="True"/>
+                                <field name="currency_id" column_invisible="True"/>
+                                <button name="action_open_work_order"
+                                        type="object"
+                                        string="Open WO"
+                                        icon="fa-briefcase"
+                                        class="btn-link"
+                                        invisible="is_opening or not work_order_id"/>
+                                <button name="action_open_source_move"
+                                        type="object"
+                                        string="Open Entry"
+                                        icon="fa-external-link"
+                                        class="btn-link"
+                                        invisible="is_opening or not move_id"/>
+                            </tree>
+                        </field>
+                    </div>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_project_expense_report_line_tree" model="ir.ui.view">
+        <field name="name">project.expense.report.line.tree</field>
+        <field name="model">project.expense.report.line</field>
+        <field name="arch" type="xml">
+            <tree string="Project Expenses" create="false" edit="false" delete="false"
+                  decoration-info="is_opening" decoration-bf="is_opening">
+                <field name="date"/>
+                <field name="project_label"/>
+                <field name="work_order_id" optional="hide"/>
+                <field name="wo_cost_center_id" optional="show"/>
+                <field name="construction_project_id" optional="hide"/>
+                <field name="source_type"/>
+                <field name="move_id"/>
+                <field name="ref" optional="show"/>
+                <field name="partner_id" optional="show"/>
+                <field name="expense_category" optional="show"/>
+                <field name="expense_subcategory" optional="hide"/>
+                <field name="account_id"/>
+                <field name="product_id" optional="hide"/>
+                <field name="product_categ_id" optional="hide"/>
+                <field name="name"/>
+                <field name="analytic_percentage" optional="show"/>
+                <field name="debit" sum="Total Debit" optional="show"/>
+                <field name="credit" sum="Total Credit" optional="show"/>
+                <field name="amount" sum="Total Net Expense"/>
+                <field name="balance"/>
+                <field name="is_opening" column_invisible="True"/>
+                <field name="currency_id" column_invisible="True"/>
+                <button name="action_open_work_order"
+                        type="object"
+                        string="Open WO"
+                        icon="fa-briefcase"
+                        class="btn-link"
+                        invisible="is_opening or not work_order_id"/>
+                <button name="action_open_source_move"
+                        type="object"
+                        string="Open Entry"
+                        icon="fa-external-link"
+                        class="btn-link"
+                        invisible="is_opening or not move_id"/>
+            </tree>
+        </field>
+    </record>
+
+    <record id="view_project_expense_report_line_pivot" model="ir.ui.view">
+        <field name="name">project.expense.report.line.pivot</field>
+        <field name="model">project.expense.report.line</field>
+        <field name="arch" type="xml">
+            <pivot string="Project Expense Analysis">
+                <field name="project_label" type="row"/>
+                <field name="wo_cost_center_id" type="row"/>
+                <field name="expense_category" type="row"/>
+                <field name="account_id" type="row"/>
+                <field name="source_type" type="col"/>
+                <field name="amount" type="measure"/>
+            </pivot>
+        </field>
+    </record>
+
+    <record id="view_project_expense_report_line_graph" model="ir.ui.view">
+        <field name="name">project.expense.report.line.graph</field>
+        <field name="model">project.expense.report.line</field>
+        <field name="arch" type="xml">
+            <graph string="Project Expenses by Work Order / Project" type="bar">
+                <field name="project_label"/>
+                <field name="expense_category"/>
+                <field name="amount" type="measure"/>
+            </graph>
+        </field>
+    </record>
+
+    <record id="view_project_expense_report_line_search" model="ir.ui.view">
+        <field name="name">project.expense.report.line.search</field>
+        <field name="model">project.expense.report.line</field>
+        <field name="arch" type="xml">
+            <search string="Search Project Expenses">
+                <field name="project_label"/>
+                <field name="work_order_id"/>
+                <field name="wo_cost_center_id"/>
+                <field name="construction_project_id"/>
+                <field name="project_id"/>
+                <field name="account_id"/>
+                <field name="partner_id"/>
+                <field name="move_id"/>
+                <field name="product_id"/>
+                <field name="name"/>
+                <field name="ref"/>
+
+                <filter string="Exclude Opening Lines" name="filter_exclude_opening"
+                        domain="[('is_opening', '=', False)]"/>
+                <separator/>
+                <filter string="Vendor Bills" name="filter_vendor_bill"
+                        domain="[('source_type', '=', 'vendor_bill')]"/>
+                <filter string="Bank / Cash Payments" name="filter_payment"
+                        domain="[('source_type', '=', 'payment')]"/>
+                <filter string="HR / Payroll" name="filter_payroll_hr"
+                        domain="[('source_type', '=', 'payroll_hr')]"/>
+                <filter string="Journal Entries" name="filter_journal_entry"
+                        domain="[('source_type', '=', 'journal_entry')]"/>
+                <separator/>
+                <filter string="Work Order Entries Only" name="filter_has_wo"
+                        domain="[('work_order_id', '!=', False)]"/>
+                <filter string="COGS" name="filter_cogs"
+                        domain="[('expense_category', '=', 'cogs')]"/>
+                <filter string="Operating Expenses" name="filter_operating"
+                        domain="[('expense_category', '=', 'operating_expenses')]"/>
+
+                <group expand="0" string="Group By">
+                    <filter string="Work Order / Project" name="group_project_label"
+                            context="{'group_by': 'project_label'}"/>
+                    <filter string="Work Order" name="group_work_order"
+                            context="{'group_by': 'work_order_id'}"/>
+                    <filter string="WO Cost Center" name="group_wo_cost_center"
+                            context="{'group_by': 'wo_cost_center_id'}"/>
+                    <filter string="Construction Project" name="group_construction_project"
+                            context="{'group_by': 'construction_project_id'}"/>
+                    <filter string="Expense Category" name="group_expense_category"
+                            context="{'group_by': 'expense_category'}"/>
+                    <filter string="Expense Sub-Category" name="group_expense_subcategory"
+                            context="{'group_by': 'expense_subcategory'}"/>
+                    <filter string="Account" name="group_account"
+                            context="{'group_by': 'account_id'}"/>
+                    <filter string="Vendor / Partner" name="group_partner"
+                            context="{'group_by': 'partner_id'}"/>
+                    <filter string="Source Type" name="group_source_type"
+                            context="{'group_by': 'source_type'}"/>
+                    <filter string="Product Category" name="group_product_categ"
+                            context="{'group_by': 'product_categ_id'}"/>
+                    <filter string="Date (Month)" name="group_date_month"
+                            context="{'group_by': 'date:month'}"/>
+                </group>
+            </search>
+        </field>
+    </record>
+
+</odoo>

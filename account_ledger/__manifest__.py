@@ -12,7 +12,7 @@
     'company': 'Arure Technologies',
     'website': 'http://www.arure.tech/',
     'category': 'Accounting',
-    'depends': ['pr_hr_account', 'eg_asset_management'],
+    'depends': ['pr_hr_account', 'eg_asset_management', 'pr_work_order'],
     'price': '17.0',
     'license': 'OPL-1',
     'data': [
@@ -25,6 +25,8 @@
         'views/vat_ledger_result_views.xml',
         'wizard/vat_ledger_report_wizard.xml',
         'wizard/custom_dynamic_ledger_report_wizard.xml',
+        'wizard/project_expense_report_wizard.xml',
+        'views/project_expense_report_views.xml',
         'report/account_ledger_report.xml',
         'report/account_ledger_multi_report.xml',
         'report/vat_ledger_report.xml',
