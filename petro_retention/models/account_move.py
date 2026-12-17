@@ -12,6 +12,15 @@ class AccountMove(models.Model):
         readonly=True,
         copy=False,
     )
+    amount_due_after_retention = fields.Monetary(
+        string="Amount Due (Excl. Retention)",
+        currency_field="currency_id",
+        compute="_compute_amount_due_after_retention",
+        store=True,
+        readonly=True,
+        copy=False,
+        help="Remaining amount due excluding the retention deduction.",
+    )
 
     @api.depends(
         "invoice_line_ids.price_subtotal",
@@ -45,7 +54,7 @@ class AccountMove(models.Model):
             retention_total = 0.0
             for so in sale_orders:
                 order_lines = valid_lines.filtered(lambda l: so in l.sale_line_ids.order_id)
-                amount_field = "price_total" if so.retention_base == "taxed" else "price_subtotal"
+                amount_field = "price_subtotal" if so.retention_base == "taxed" else "price_total"
                 base = currency.round(sum(order_lines.mapped(amount_field)) or 0.0)
                 if base <= 0.0:
                     continue
@@ -73,3 +82,17 @@ class AccountMove(models.Model):
                     retention_total += target
 
             move.retention_deduct_amount = currency.round(retention_total)
+
+    @api.depends("move_type", "state", "amount_total", "amount_residual", "retention_deduct_amount")
+    def _compute_amount_due_after_retention(self):
+        for move in self:
+            if move.move_type != "out_invoice":
+                move.amount_due_after_retention = 0.0
+                continue
+            currency = move.currency_id or move.company_id.currency_id
+            base_due = move.amount_total if move.state == "draft" else move.amount_residual
+            retention = move.retention_deduct_amount or 0.0
+            move.amount_due_after_retention = max(
+                0.0,
+                currency.round((base_due or 0.0) - retention),
+            )

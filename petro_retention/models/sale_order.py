@@ -13,7 +13,7 @@ class SaleOrder(models.Model):
         default="untaxed",
         required=True,
         copy=False,
-        help="Choose whether retention is calculated on the untaxed amount or the taxed (total) amount.",
+        help="Choose whether retention is calculated with tax ('Untaxed Amount') or without tax ('Taxed Amount').",
     )
 
     retention_percent = fields.Float(
@@ -61,8 +61,8 @@ class SaleOrder(models.Model):
         self.ensure_one()
         currency = self.currency_id or self.company_id.currency_id
         if self.retention_base == "taxed":
-            return currency.round(self.amount_total or 0.0)
-        return currency.round(self.amount_untaxed or 0.0)
+            return currency.round(self.amount_untaxed or 0.0)
+        return currency.round(self.amount_total or 0.0)
 
     def _retention_total_amount(self):
         """Total retention based on the selected retention base."""
@@ -166,7 +166,7 @@ class SaleOrder(models.Model):
                 order_lines = invoice_lines.filtered(
                     lambda l: order in l.sale_line_ids.order_id
                 )
-                amount_field = "price_total" if order.retention_base == "taxed" else "price_subtotal"
+                amount_field = "price_subtotal" if order.retention_base == "taxed" else "price_total"
                 invoice_base = currency.round(sum(order_lines.mapped(amount_field)) or 0.0)
                 if invoice_base <= 0:
                     continue
