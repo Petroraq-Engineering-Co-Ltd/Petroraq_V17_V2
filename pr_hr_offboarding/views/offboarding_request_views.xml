@@ -403,7 +403,7 @@
         <field name="view_mode">tree,form</field>
         <field name="search_view_id" ref="view_offboarding_request_search"/>
         <field name="domain">[('department_manager_user_id', '=', uid), ('state', '=', 'submitted')]</field>
-        <field name="context">{'create': False, 'search_default_my_pending_approvals': 1}</field>
+        <field name="context">{'create': False}</field>
         <field name="help" type="html">
             <p class="o_view_nocontent_smiling_face">
                 There are no offboarding requests waiting for department manager approval.
