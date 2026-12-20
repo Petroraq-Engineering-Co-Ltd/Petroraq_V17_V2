@@ -1479,26 +1479,11 @@ class SaleOrder(models.Model):
         return self.env["sale.order"]
 
     def _check_can_be_revised(self):
-        """Allow revising a confirmed Sales Order even with partial deliveries,
-        posted/downpayment invoices, or active Work Orders, while blocking:
-        1) Orders that are already 100% delivered AND 100% invoiced.
-        2) Parallel conflicting revisions when an open draft quotation revision
-           already exists (unless bypassed during confirmation of that revision).
+        """Allow revising a confirmed Sales Order (including fully delivered/invoiced
+        orders), while blocking parallel conflicting revisions when an open draft
+        quotation revision already exists (unless bypassed during confirmation).
         """
         self.ensure_one()
-        precision_qty = self.env["decimal.precision"].precision_get("Product Unit of Measure")
-        product_lines = self.order_line.filtered(
-            lambda l: not l.display_type and not l.is_downpayment and l.product_id
-        )
-        if product_lines and all(
-            float_compare(l.qty_delivered or 0.0, l.product_uom_qty or 0.0, precision_digits=precision_qty) >= 0
-            and float_compare(l.qty_invoiced or 0.0, l.product_uom_qty or 0.0, precision_digits=precision_qty) >= 0
-            for l in product_lines
-        ):
-            raise UserError(_(
-                "%(order)s cannot be revised: it is already 100%% delivered and invoiced."
-            ) % {"order": self.display_name})
-
         if not self.env.context.get("skip_open_revision_check"):
             open_revs = self.env["sale.order"].with_context(active_test=False).search([
                 ("id", "!=", self.id),
