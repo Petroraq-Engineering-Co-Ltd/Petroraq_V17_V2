@@ -137,7 +137,7 @@ class TestRfqPrLimits(TransactionCase):
         self.assertEqual(rfq.order_line.price_unit, 125.0)
 
     def test_draft_po_from_rfq_allows_higher_price_until_submit(self):
-        requisition = self._create_requisition()
+        requisition = self._create_requisition()  # qty=10, unit_price=50 -> budget=500
         req_line = requisition.line_ids[:1]
         rfq = self._create_rfq(requisition, self.product, qty=12.0, price_unit=60.0, req_line=req_line)
         action = rfq.action_create_po_from_rfq()
@@ -146,19 +146,23 @@ class TestRfqPrLimits(TransactionCase):
         self.assertEqual(po.order_line.price_unit, 60.0)
         self.assertEqual(po.order_line.product_qty, 12.0)
 
-        with self.assertRaisesRegex(ValidationError, "PR unit price"):
+        # 12 * 60 = 720 > 500 PR line budget -> blocked on submit
+        with self.assertRaisesRegex(ValidationError, "remaining PR line budget"):
             po.action_submit_for_approval()
 
-        po.order_line.write({"price_unit": 50.0})
-        with self.assertRaisesRegex(ValidationError, "remaining PR quantity"):
-            po.action_submit_for_approval()
-
-        po.order_line.write({"product_qty": 10.0})
+        # Higher qty (20) with lower price (25) = 500 <= 500 -> allowed
+        po.order_line.write({"product_qty": 20.0, "price_unit": 25.0})
         po.action_submit_for_approval()
         self.assertEqual(po.state, "pending")
 
+        # Higher unit price (100) with lower qty (5) = 500 <= 500 -> allowed on a new PO
+        po2 = self._create_draft_po(requisition, self.product, qty=5.0, price_unit=100.0, req_line=req_line, name="PO-HIGH-PRICE")
+        po.write({"state": "cancel"})
+        po2.action_submit_for_approval()
+        self.assertEqual(po2.state, "pending")
+
     def test_existing_po_reduces_remaining_pr_qty_on_po_submit(self):
-        requisition = self._create_requisition()
+        requisition = self._create_requisition()  # qty=10, unit_price=50 -> budget=500
         req_line = requisition.line_ids[:1]
         self.env["purchase.order"].create({
             "name": "PO-EXISTING",
@@ -170,7 +174,7 @@ class TestRfqPrLimits(TransactionCase):
                 "name": self.product.display_name,
                 "product_qty": 6.0,
                 "product_uom": self.uom.id,
-                "price_unit": 50.0,
+                "price_unit": 50.0,  # 300 ordered -> 200 remaining budget
                 "date_planned": "2026-07-09 00:00:00",
                 "custom_requisition_line_id": req_line.id,
             })],
@@ -179,15 +183,17 @@ class TestRfqPrLimits(TransactionCase):
         self.assertEqual(rfq.order_line.product_qty, 5.0)
 
         po = self._create_draft_po(requisition, self.product, qty=5.0, price_unit=50.0, req_line=req_line)
-        with self.assertRaisesRegex(ValidationError, "remaining PR quantity"):
+        # 5 * 50 = 250 > 200 remaining budget -> blocked
+        with self.assertRaisesRegex(ValidationError, "remaining PR line budget"):
             po.action_submit_for_approval()
 
-        po.order_line.write({"product_qty": 4.0})
+        # 8 * 25 = 200 <= 200 remaining budget (even though qty 8 > remaining qty 4) -> allowed
+        po.order_line.write({"product_qty": 8.0, "price_unit": 25.0})
         po.action_submit_for_approval()
         self.assertEqual(po.state, "pending")
 
     def test_confirm_pending_po_rechecks_remaining_pr_qty(self):
-        requisition = self._create_requisition()
+        requisition = self._create_requisition()  # qty=10, unit_price=50 -> budget=500
         req_line = requisition.line_ids[:1]
         po = self._create_draft_po(requisition, self.product, qty=6.0, price_unit=50.0, req_line=req_line, name="PO-PENDING-1")
         po.action_submit_for_approval()
@@ -207,11 +213,12 @@ class TestRfqPrLimits(TransactionCase):
                 "name": self.product.display_name,
                 "product_qty": 4.0,
                 "product_uom": self.uom.id,
-                "price_unit": 50.0,
+                "price_unit": 50.0,  # 200 ordered
                 "date_planned": "2026-07-09 00:00:00",
                 "custom_requisition_line_id": req_line.id,
             })],
         })
+        # Reduce PR line qty to 8 -> budget becomes 400; 200 already ordered -> 200 remaining < 300 on pending PO
         req_line.write({"quantity": 8.0})
-        with self.assertRaisesRegex(ValidationError, "remaining PR quantity"):
+        with self.assertRaisesRegex(ValidationError, "remaining PR line budget"):
             po.button_confirm()
