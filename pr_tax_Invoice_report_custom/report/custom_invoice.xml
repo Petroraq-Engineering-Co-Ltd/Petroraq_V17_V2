@@ -55,8 +55,18 @@
 .pr-invoice .description span {white-space:pre-line;}
 .pr-invoice .section-row td {background:#f0f0f0; text-align:left; font-weight:bold;}
 .pr-invoice .note-row td {text-align:left; font-style:italic;}
-.pr-invoice .o_pr_invoice_totals_table {font-size:14px; margin-top:12px; page-break-inside:avoid;}
-.pr-invoice .o_pr_invoice_words_table {font-size:12px; page-break-inside:avoid;}
+.pr-invoice .o_pr_invoice_totals_table {font-size:14px; margin-top:12px !important; margin-bottom:0 !important; page-break-inside:avoid;}
+.pr-invoice .o_pr_invoice_words_table {font-size:12px; margin-top:0 !important; border-top:0 !important; page-break-inside:avoid;}
+.pr-invoice .o_pr_invoice_totals_table,
+.pr-invoice .o_pr_invoice_words_table {border:1px solid #000000 !important; border-collapse:collapse !important; border-spacing:0 !important;}
+.pr-invoice .o_pr_invoice_totals_table tbody,
+.pr-invoice .o_pr_invoice_totals_table tr,
+.pr-invoice .o_pr_invoice_words_table tbody,
+.pr-invoice .o_pr_invoice_words_table tr {border-color:#000000 !important;}
+.pr-invoice .o_pr_invoice_totals_table td {border:1px solid #000000 !important;}
+.pr-invoice .o_pr_invoice_words_table td {border-top:1px solid #000000 !important; border-bottom:1px solid #000000 !important;}
+.pr-invoice .o_pr_invoice_words_table td:first-child {border-left:1px solid #000000 !important; border-right:none !important;}
+.pr-invoice .o_pr_invoice_words_table td:last-child {border-right:1px solid #000000 !important; border-left:none !important;}
 .pr-invoice .o_pr_invoice_qr_block {margin:12px 0; text-align:center; page-break-inside:avoid;}
 .pr-invoice .o_pr_invoice_qr_block img {width:120px; height:120px;}
 .pr-invoice .invoice-terms {margin-top:14px; font-size:12px;}
@@ -371,7 +381,7 @@
                                 <td width="23%" style="text-align:center;border:1px solid #000000">
                                     <span t-esc="o.amount_tax" t-options="{&quot;widget&quot;: &quot;monetary&quot;, &quot;display_currency&quot;: o.currency_id}"/>
                                 </td>
-                                <td style="text-align:right;">ضريبة القيمة المضافة</td>
+                                <td style="text-align:right;border:1px solid #000000">ضريبة القيمة المضافة</td>
                             </tr>
                             <tr>
                                 <td width="35%" style="border:1px solid #000000;"><t t-out="'Credit Total' if report_values['is_refund'] else 'Invoice Total'"/></td>
@@ -383,6 +393,8 @@
                                                             </td>
                             </tr>
                             <t t-set="fixed_payable" t-value="o.amount_total - (o.retention_deduct_amount or 0.0)"/>
+                            <t t-set="has_retention_tax" t-value="not o.currency_id.is_zero(o.retention_tax_amount or 0.0)"/>
+                            <t t-set="retention_display_amount" t-value="o.retention_untaxed_amount if has_retention_tax else o.retention_deduct_amount"/>
                             <tr t-if="not o.currency_id.is_zero(o.retention_deduct_amount or 0.0)">
                                 <td width="35%" style="border:1px solid #000000;">
                                                                 Retention
@@ -395,7 +407,7 @@
                                 <td width="23%" style="text-align:center;border:1px solid #000000">
                                     <span>
                                                                     -
-                                                                    <t t-esc="abs(o.retention_deduct_amount)" t-options="{&quot;widget&quot;: &quot;monetary&quot;, &quot;display_currency&quot;: o.currency_id}"/>
+                                                                    <t t-esc="abs(retention_display_amount)" t-options="{&quot;widget&quot;: &quot;monetary&quot;, &quot;display_currency&quot;: o.currency_id}"/>
                                     </span>
                                 </td>
                                 <td width="42%" style="text-align:right;border:1px solid #000000">
@@ -411,6 +423,16 @@
 
                                                             </td>
                             </tr>
+                            <tr t-if="not o.currency_id.is_zero(o.retention_deduct_amount or 0.0) and has_retention_tax">
+                                <td width="35%" style="border:1px solid #000000;">Retention VAT</td>
+                                <td width="23%" style="text-align:center;border:1px solid #000000">
+                                    <span>
+                                        -
+                                        <t t-esc="abs(o.retention_tax_amount)" t-options="{&quot;widget&quot;: &quot;monetary&quot;, &quot;display_currency&quot;: o.currency_id}"/>
+                                    </span>
+                                </td>
+                                <td width="42%" style="text-align:right;border:1px solid #000000">ضريبة خصم الاستبقاء</td>
+                            </tr>
                             <tr t-if="not o.currency_id.is_zero(o.retention_deduct_amount or 0.0)">
                                 <td width="35%" style="border:1px solid #000000;">Payable after retention</td>
                                 <td width="23%" style="text-align:center;border:1px solid #000000">
@@ -420,14 +442,41 @@
                                                                 إجمالي المبلغ المستحق
                                                             </td>
                             </tr>
-                        </table>
-                        <table class="table table-border o_pr_invoice_words_table" style="width:100%;font-size:12px;">
-                            <tr>
-                                <td style="border-left:1px solid black;border-right: none;text-align:left;">
-                                    <span t-esc="o.amount_to_text(fixed_payable) if o.currency_id.name == 'SAR' else o.currency_id.amount_to_text(fixed_payable)"/>
+                            <t t-set="paid_amount" t-value="(o.amount_total or 0.0) - (o.amount_residual or 0.0)"/>
+                            <t t-set="has_payment" t-value="o.state == 'posted' and paid_amount &gt; 0 and not o.currency_id.is_zero(paid_amount)"/>
+                            <tr t-if="has_payment">
+                                <td width="35%" style="border:1px solid #000000;">Paid Amount</td>
+                                <td width="23%" style="text-align:center;border:1px solid #000000">
+                                    <span>
+                                        -
+                                        <t t-esc="paid_amount" t-options="{&quot;widget&quot;: &quot;monetary&quot;, &quot;display_currency&quot;: o.currency_id}"/>
+                                    </span>
                                 </td>
-                                <td style="border-right:1px solid black;border-left: none;text-align:right">
-                                    <span t-esc="o.amount_to_world(fixed_payable) if o.currency_id.name == 'SAR' else ''"/>
+                                <td width="42%" style="text-align:right;border:1px solid #000000">المبلغ المدفوع</td>
+                            </tr>
+                            <tr t-if="has_payment">
+                                <td width="35%" style="border:1px solid #000000;">Amount Due</td>
+                                <td width="23%" style="text-align:center;border:1px solid #000000">
+                                    <span t-esc="o.amount_residual" t-options="{&quot;widget&quot;: &quot;monetary&quot;, &quot;display_currency&quot;: o.currency_id}"/>
+                                </td>
+                                <td width="42%" style="text-align:right;border:1px solid #000000">المبلغ المتبقي المستحق</td>
+                            </tr>
+                            <tr t-if="has_payment and not o.currency_id.is_zero(o.retention_deduct_amount or 0.0)">
+                                <td width="35%" style="border:1px solid #000000;">Amount Due (Excl. Retention)</td>
+                                <td width="23%" style="text-align:center;border:1px solid #000000">
+                                    <span t-esc="o.amount_due_after_retention" t-options="{&quot;widget&quot;: &quot;monetary&quot;, &quot;display_currency&quot;: o.currency_id}"/>
+                                </td>
+                                <td width="42%" style="text-align:right;border:1px solid #000000">المبلغ المتبقي (بعد خصم الاستبقاء)</td>
+                            </tr>
+                        </table>
+                        <t t-set="words_amount" t-value="o.amount_residual or 0.0"/>
+                        <table class="table table-border o_pr_invoice_words_table" style="width:100%;font-size:12px;border:1px solid #000000;border-top:0 !important;margin:0 !important;border-collapse:collapse;border-spacing:0;">
+                            <tr>
+                                <td style="border-top:1px solid #000000;border-bottom:1px solid #000000;border-left:1px solid #000000;border-right:none;text-align:left;">
+                                    <span t-esc="o.amount_to_text(words_amount) if o.currency_id.name == 'SAR' else o.currency_id.amount_to_text(words_amount)"/>
+                                </td>
+                                <td style="border-top:1px solid #000000;border-bottom:1px solid #000000;border-right:1px solid #000000;border-left:none;text-align:right;">
+                                    <span t-esc="o.amount_to_world(words_amount) if o.currency_id.name == 'SAR' else ''"/>
                                 </td>
                             </tr>
                         </table>

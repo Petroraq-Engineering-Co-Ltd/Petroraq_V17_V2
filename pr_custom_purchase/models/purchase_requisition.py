@@ -1804,6 +1804,65 @@ class PurchaseRequisition(models.Model):
             quantities[line.description.id] += line.quantity or 0.0
         return quantities
 
+    def _get_purchased_requisition_line_amounts(self, exclude_order_ids=None):
+        """Return untaxed PO amounts (in company currency) already ordered per PR line."""
+        self.ensure_one()
+        requisition_lines = self.line_ids if self.pr_type == "budgetary" else self.line_ids.filtered("description")
+        amounts = {line.id: 0.0 for line in requisition_lines}
+        req_id = self._origin.id or (self.id if isinstance(self.id, int) else False)
+        if not req_id:
+            return amounts
+        domain = [
+            ("order_id.requisition_id", "=", req_id),
+            ("order_id.state", "in", ["sent", "pending", "purchase", "done"]),
+            ("order_id.name", "not ilike", "RFQ"),
+            ("product_id", "!=", False),
+        ]
+        if exclude_order_ids:
+            domain.append(("order_id.id", "not in", list(exclude_order_ids)))
+        po_lines = self.env["purchase.order.line"].sudo().search(domain)
+        company_currency = self.env.company.currency_id
+
+        for line in po_lines:
+            line_amount = line.price_subtotal or 0.0
+            order_currency = line.order_id.currency_id
+            if order_currency and company_currency and order_currency != company_currency:
+                line_amount = order_currency._convert(
+                    line_amount,
+                    company_currency,
+                    line.order_id.company_id or self.env.company,
+                    line.order_id.date_order or fields.Date.context_today(self),
+                )
+
+            requisition_line = line.custom_requisition_line_id
+            if requisition_line and requisition_line.requisition_id.id == self.id:
+                amounts.setdefault(requisition_line.id, 0.0)
+                amounts[requisition_line.id] += line_amount
+                continue
+
+            distribution_cc_ids = self._analytic_distribution_account_ids(line.analytic_distribution)
+            candidates = requisition_lines.filtered(
+                lambda req_line: req_line.description.id == line.product_id.id
+                and (
+                    not distribution_cc_ids
+                    or req_line.cost_center_id.id in distribution_cc_ids
+                )
+            ).sorted(key=lambda req_line: req_line.id)
+
+            amount_to_apply = line_amount
+            for req_line in candidates:
+                if amount_to_apply <= 1e-6:
+                    break
+                req_line_budget = (req_line.quantity or 0.0) * (req_line.unit_price or 0.0)
+                remaining_capacity = max(req_line_budget - amounts.get(req_line.id, 0.0), 0.0)
+                if remaining_capacity <= 1e-6:
+                    continue
+                applied_amount = min(amount_to_apply, remaining_capacity)
+                amounts[req_line.id] = amounts.get(req_line.id, 0.0) + applied_amount
+                amount_to_apply -= applied_amount
+
+        return amounts
+
     def _get_purchased_requisition_line_quantities(self, exclude_order_ids=None):
         self.ensure_one()
         requisition_lines = self.line_ids if self.pr_type == "budgetary" else self.line_ids.filtered("description")
@@ -3104,20 +3163,20 @@ class PurchaseQuotation(models.Model):
     budget_code = fields.Char(string="Budget Code")
 
     def _check_requisition_qty_and_price_limits(self, enforce_qty_and_price=True):
-        """Validate PR product membership, and optionally unit price and remaining qty limits."""
-        precision_price = self.env["decimal.precision"].precision_get("Product Price")
+        """Validate PR product membership, and optionally per-PR-line budget limits."""
         for order in self:
             requisition = order.requisition_id
             product_lines = order.order_line.filtered(lambda l: not l.display_type and l.product_id)
             if not requisition and not product_lines.filtered("custom_requisition_line_id"):
                 continue
 
-            purchased_quantities = (
-                requisition._get_purchased_requisition_line_quantities(exclude_order_ids=order.ids)
+            purchased_amounts = (
+                requisition._get_purchased_requisition_line_amounts(exclude_order_ids=order.ids)
                 if (enforce_qty_and_price and requisition)
                 else {}
             )
-            qty_by_req_line = {}
+            company_currency = order.company_id.currency_id or self.env.company.currency_id
+            amount_by_req_line = {}
             for line in product_lines:
                 req_line = line._resolve_source_requisition_line()
                 if not req_line:
@@ -3129,41 +3188,37 @@ class PurchaseQuotation(models.Model):
                     continue
                 if not enforce_qty_and_price:
                     continue
-                if float_compare(
-                    line.price_unit or 0.0,
-                    req_line.unit_price or 0.0,
-                    precision_digits=precision_price,
-                ) > 0:
-                    raise ValidationError(
-                        _("Unit price (%(price)s) for '%(product)s' cannot exceed the PR unit price (%(pr_price)s).")
-                        % {
-                            "price": line.price_unit or 0.0,
-                            "product": line.product_id.display_name,
-                            "pr_price": req_line.unit_price or 0.0,
-                        }
+                line_amount = line.price_subtotal or 0.0
+                if order.currency_id and company_currency and order.currency_id != company_currency:
+                    line_amount = order.currency_id._convert(
+                        line_amount,
+                        company_currency,
+                        order.company_id or self.env.company,
+                        order.date_order or fields.Date.context_today(order),
                     )
-                qty_by_req_line.setdefault(req_line, 0.0)
-                qty_by_req_line[req_line] += line.product_qty or 0.0
+                amount_by_req_line.setdefault(req_line, 0.0)
+                amount_by_req_line[req_line] += line_amount
 
             if not enforce_qty_and_price:
                 continue
 
-            for req_line, order_qty in qty_by_req_line.items():
-                already_ordered = purchased_quantities.get(req_line.id, 0.0)
-                remaining_demand = max((req_line.quantity or 0.0) - already_ordered, 0.0)
-                uom_rounding = req_line.description.uom_po_id.rounding if req_line.description else 0.001
-                if float_compare(order_qty, remaining_demand, precision_rounding=uom_rounding) > 0:
+            currency_rounding = company_currency.rounding if company_currency else 0.01
+            for req_line, order_amount in amount_by_req_line.items():
+                pr_line_budget = (req_line.quantity or 0.0) * (req_line.unit_price or 0.0)
+                already_ordered = purchased_amounts.get(req_line.id, 0.0)
+                remaining_budget = max(pr_line_budget - already_ordered, 0.0)
+                if float_compare(order_amount, remaining_budget, precision_rounding=currency_rounding) > 0:
                     product_label = (
                         req_line.description.display_name
                         if req_line.description
                         else req_line.budgetary_description or ""
                     )
                     raise ValidationError(
-                        _("Quantity (%(qty)s) for '%(product)s' cannot exceed the remaining PR quantity (%(rem)s).")
+                        _("Line total (%(amount)s) for '%(product)s' cannot exceed the remaining PR line budget (%(rem)s).")
                         % {
-                            "qty": order_qty,
+                            "amount": company_currency.round(order_amount) if company_currency else round(order_amount, 2),
                             "product": product_label,
-                            "rem": remaining_demand,
+                            "rem": company_currency.round(remaining_budget) if company_currency else round(remaining_budget, 2),
                         }
                     )
 

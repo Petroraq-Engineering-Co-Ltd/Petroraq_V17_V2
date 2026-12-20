@@ -12,6 +12,31 @@ class AccountMove(models.Model):
         readonly=True,
         copy=False,
     )
+    retention_untaxed_amount = fields.Monetary(
+        string="Retention (Excl. VAT)",
+        currency_field="currency_id",
+        compute="_compute_retention_deduct_amount",
+        store=True,
+        readonly=True,
+        copy=False,
+    )
+    retention_tax_amount = fields.Monetary(
+        string="Retention VAT",
+        currency_field="currency_id",
+        compute="_compute_retention_deduct_amount",
+        store=True,
+        readonly=True,
+        copy=False,
+    )
+    amount_due_after_retention = fields.Monetary(
+        string="Amount Due (Excl. Retention)",
+        currency_field="currency_id",
+        compute="_compute_amount_due_after_retention",
+        store=True,
+        readonly=True,
+        copy=False,
+        help="Remaining amount due excluding the retention deduction.",
+    )
 
     @api.depends(
         "invoice_line_ids.price_subtotal",
@@ -26,6 +51,8 @@ class AccountMove(models.Model):
         for move in self:
             if move.move_type != "out_invoice":
                 move.retention_deduct_amount = 0.0
+                move.retention_untaxed_amount = 0.0
+                move.retention_tax_amount = 0.0
                 continue
 
             currency = move.currency_id or move.company_id.currency_id
@@ -40,13 +67,18 @@ class AccountMove(models.Model):
             )
             if not sale_orders:
                 move.retention_deduct_amount = 0.0
+                move.retention_untaxed_amount = 0.0
+                move.retention_tax_amount = 0.0
                 continue
 
             retention_total = 0.0
+            retention_untaxed_total = 0.0
+            retention_tax_total = 0.0
             for so in sale_orders:
                 order_lines = valid_lines.filtered(lambda l: so in l.sale_line_ids.order_id)
-                amount_field = "price_total" if so.retention_base == "taxed" else "price_subtotal"
-                base = currency.round(sum(order_lines.mapped(amount_field)) or 0.0)
+                untaxed_base = currency.round(sum(order_lines.mapped("price_subtotal")) or 0.0)
+                total_base = currency.round(sum(order_lines.mapped("price_total")) or 0.0)
+                base = untaxed_base if so.retention_base == "taxed" else total_base
                 if base <= 0.0:
                     continue
 
@@ -71,5 +103,29 @@ class AccountMove(models.Model):
                 target = min(remaining, currency.round(base * (so.retention_percent / 100.0)))
                 if not currency.is_zero(target):
                     retention_total += target
+                    if so.retention_base == "taxed" or currency.is_zero(total_base - untaxed_base) or total_base <= 0.0:
+                        target_untaxed = target
+                        target_tax = 0.0
+                    else:
+                        target_untaxed = currency.round(target * (untaxed_base / total_base))
+                        target_tax = currency.round(target - target_untaxed)
+                    retention_untaxed_total += target_untaxed
+                    retention_tax_total += target_tax
 
             move.retention_deduct_amount = currency.round(retention_total)
+            move.retention_untaxed_amount = currency.round(retention_untaxed_total)
+            move.retention_tax_amount = currency.round(retention_tax_total)
+
+    @api.depends("move_type", "state", "amount_total", "amount_residual", "retention_deduct_amount")
+    def _compute_amount_due_after_retention(self):
+        for move in self:
+            if move.move_type != "out_invoice":
+                move.amount_due_after_retention = 0.0
+                continue
+            currency = move.currency_id or move.company_id.currency_id
+            base_due = move.amount_total if move.state == "draft" else move.amount_residual
+            retention = move.retention_deduct_amount or 0.0
+            move.amount_due_after_retention = max(
+                0.0,
+                currency.round((base_due or 0.0) - retention),
+            )

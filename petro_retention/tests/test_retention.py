@@ -167,18 +167,41 @@ class TestPetroRetention(TransactionCase):
         self.assertAlmostEqual(order.amount_untaxed, 1000.0)
         self.assertAlmostEqual(order.amount_total, 1150.0)
 
-        # Default is untaxed
+        # Default is untaxed -> calculates retention with tax (amount_total = 1150.0)
         self.assertEqual(order.retention_base, "untaxed")
         order.retention_percent = 10.0
-        self.assertAlmostEqual(order.retention_amount_total, 100.0)
-
-        # Switch to taxed amount (total including tax)
-        order.retention_base = "taxed"
         self.assertAlmostEqual(order.retention_amount_total, 115.0)
-        self.assertAlmostEqual(order.retention_remaining, 115.0)
 
-        # Inverse/onchange uses amount_total when retention_base == 'taxed'
-        order.retention_amount_total = 230.0
+        inv_untaxed = self.env["account.move"].create(
+            {
+                "move_type": "out_invoice",
+                "partner_id": self.partner.id,
+                "invoice_line_ids": [
+                    (
+                        0,
+                        0,
+                        {
+                            "product_id": self.product.id,
+                            "quantity": 1.0,
+                            "price_unit": 1000.0,
+                            "sale_line_ids": [(6, 0, order.order_line.ids)],
+                            "tax_ids": [(6, 0, [tax.id])],
+                        },
+                    )
+                ],
+            }
+        )
+        self.assertAlmostEqual(inv_untaxed.retention_deduct_amount, 115.0)
+        self.assertAlmostEqual(inv_untaxed.retention_untaxed_amount, 100.0)
+        self.assertAlmostEqual(inv_untaxed.retention_tax_amount, 15.0)
+
+        # Switch to taxed -> calculates retention without tax (amount_untaxed = 1000.0)
+        order.retention_base = "taxed"
+        self.assertAlmostEqual(order.retention_amount_total, 100.0)
+        self.assertAlmostEqual(order.retention_remaining, 100.0)
+
+        # Inverse/onchange uses amount_untaxed when retention_base == 'taxed'
+        order.retention_amount_total = 200.0
         order._onchange_retention_amount_total()
         self.assertAlmostEqual(order.retention_percent, 20.0)
 
@@ -201,7 +224,54 @@ class TestPetroRetention(TransactionCase):
                 ],
             }
         )
-        self.assertAlmostEqual(move.retention_deduct_amount, 230.0)
+        self.assertAlmostEqual(move.retention_deduct_amount, 200.0)
+        self.assertAlmostEqual(move.retention_untaxed_amount, 200.0)
+        self.assertAlmostEqual(move.retention_tax_amount, 0.0)
         move.write({"state": "posted"})
-        self.assertAlmostEqual(order.retention_withheld_total, 230.0)
+        self.assertAlmostEqual(order.retention_withheld_total, 200.0)
         self.assertAlmostEqual(order.retention_remaining, 0.0)
+
+    def test_amount_due_after_retention(self):
+        tax = self.env["account.tax"].create(
+            {
+                "name": "Retention Due Test VAT 15%",
+                "amount": 15.0,
+                "amount_type": "percent",
+                "type_tax_use": "sale",
+            }
+        )
+        order = self._create_sale_order(price_unit=1000.0, qty=1.0)
+        order.order_line[0].tax_id = [(6, 0, [tax.id])]
+        order.retention_base = "untaxed"
+        order.retention_percent = 10.0  # 115.0 retention on 1150.0 total
+
+        move = self.env["account.move"].create(
+            {
+                "move_type": "out_invoice",
+                "partner_id": self.partner.id,
+                "invoice_line_ids": [
+                    (
+                        0,
+                        0,
+                        {
+                            "product_id": self.product.id,
+                            "quantity": 1.0,
+                            "price_unit": 1000.0,
+                            "sale_line_ids": [(6, 0, order.order_line.ids)],
+                            "tax_ids": [(6, 0, [tax.id])],
+                        },
+                    )
+                ],
+            }
+        )
+        # Draft: uses amount_total (1150.0) - retention (115.0) = 1035.0
+        self.assertAlmostEqual(move.retention_deduct_amount, 115.0)
+        self.assertAlmostEqual(move.amount_due_after_retention, 1035.0)
+
+        # Posted with partial residual (e.g. 500 paid -> 650 residual): 650 - 115 = 535.0
+        move.write({"state": "posted", "amount_residual": 650.0})
+        self.assertAlmostEqual(move.amount_due_after_retention, 535.0)
+
+        # Posted when residual <= retention (e.g. 115 residual): clamped to 0.0
+        move.write({"amount_residual": 115.0})
+        self.assertAlmostEqual(move.amount_due_after_retention, 0.0)

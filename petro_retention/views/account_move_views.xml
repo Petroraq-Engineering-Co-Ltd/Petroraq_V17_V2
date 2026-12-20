@@ -7,8 +7,30 @@
         <field name="arch" type="xml">
             <xpath expr="//field[@name='amount_total']" position="after">
                 <field name="retention_deduct_amount" readonly="1"
-
                        invisible="retention_deduct_amount == 0.0"/>
+                <field name="retention_tax_amount" readonly="1"
+                       invisible="retention_tax_amount == 0.0"/>
+            </xpath>
+            <xpath expr="//group[hasclass('oe_subtotal_footer')]/field[@name='amount_residual']" position="after">
+                <field name="amount_due_after_retention"
+                       class="oe_subtotal_footer_separator"
+                       readonly="1"
+                       invisible="retention_deduct_amount == 0.0"/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="view_invoice_tree_petro_retention" model="ir.ui.view">
+        <field name="name">account.invoice.tree.petro.retention</field>
+        <field name="model">account.move</field>
+        <field name="inherit_id" ref="account.view_invoice_tree"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='amount_residual_signed']" position="after">
+                <field name="amount_due_after_retention"
+                       string="Amount Due (Excl. Retention)"
+                       sum="Amount Due (Excl. Retention)"
+                       optional="show"
+                       column_invisible="context.get('default_move_type') not in ('out_invoice', False)"/>
             </xpath>
         </field>
     </record>

@@ -383,9 +383,9 @@ class TestEstimationQuotationRevision(TransactionCase):
         revised_quotation.action_confirm()
         self.assertEqual(revised_quotation.state, "sale")
 
-    def test_estimation_revision_blocked_when_fully_delivered_and_invoiced(self):
+    def test_estimation_revision_allowed_when_fully_delivered_and_invoiced(self):
         """The "New Revision" button on the Estimation form (create_revision)
-        must be blocked when the linked SO is 100% delivered and invoiced."""
+        must be allowed even when the linked SO is 100% delivered and invoiced."""
         quotation = self._prepare_confirmable_quotation()
         quotation.action_confirm()
         for line in quotation.order_line.filtered(lambda l: not l.display_type and not l.is_downpayment):
@@ -400,8 +400,10 @@ class TestEstimationQuotationRevision(TransactionCase):
         quotation.with_context(skip_confirmation_approval_reset=True).write({
             "estimation_id": estimation.id,
         })
-        with self.assertRaises(UserError):
-            estimation.create_revision()
+        action = estimation.create_revision()
+        revised_est = self.env["petroraq.estimation"].browse(action["res_id"])
+        self.assertTrue(revised_est.exists())
+        self.assertEqual(revised_est.state, "draft")
 
     def test_estimation_revision_allowed_with_draft_invoice(self):
         quotation = self._prepare_confirmable_quotation()
