@@ -469,13 +469,14 @@
                                 <td width="42%" style="text-align:right;border:1px solid #000000">المبلغ المتبقي (بعد خصم الاستبقاء)</td>
                             </tr>
                         </table>
+                        <t t-set="words_amount" t-value="o.amount_residual or 0.0"/>
                         <table class="table table-border o_pr_invoice_words_table" style="width:100%;font-size:12px;border:1px solid #000000;border-top:0 !important;margin:0 !important;border-collapse:collapse;border-spacing:0;">
                             <tr>
                                 <td style="border-top:1px solid #000000;border-bottom:1px solid #000000;border-left:1px solid #000000;border-right:none;text-align:left;">
-                                    <span t-esc="o.amount_to_text(fixed_payable) if o.currency_id.name == 'SAR' else o.currency_id.amount_to_text(fixed_payable)"/>
+                                    <span t-esc="o.amount_to_text(words_amount) if o.currency_id.name == 'SAR' else o.currency_id.amount_to_text(words_amount)"/>
                                 </td>
                                 <td style="border-top:1px solid #000000;border-bottom:1px solid #000000;border-right:1px solid #000000;border-left:none;text-align:right;">
-                                    <span t-esc="o.amount_to_world(fixed_payable) if o.currency_id.name == 'SAR' else ''"/>
+                                    <span t-esc="o.amount_to_world(words_amount) if o.currency_id.name == 'SAR' else ''"/>
                                 </td>
                             </tr>
                         </table>
