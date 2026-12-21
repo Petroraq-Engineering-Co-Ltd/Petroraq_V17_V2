@@ -302,7 +302,8 @@
                                             <span t-field="l.name"/>
                                         </td>
                                         <td class="text-end align-middle">
-                                            <span t-field="l.quantity"/>
+                                            <t t-set="qty_parts" t-value="('{:,.8f}'.format(l.quantity or 0.0)).split('.')"/>
+                                            <span t-out="'%s.%s%s' % (qty_parts[0], qty_parts[1][:2], qty_parts[1][2:].rstrip('0'))"/>
                                         </td>
                                         <td class="text-center align-middle">
                                             <span t-field="l.product_uom_id.name"/>
