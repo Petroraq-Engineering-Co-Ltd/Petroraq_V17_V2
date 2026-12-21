@@ -42,6 +42,7 @@ class SaleOrder(models.Model):
         compute_sudo=True,
         store=False,
         copy=False,
+        help="Total retention amount already deducted across posted customer invoices for this order.",
     )
 
     retention_remaining = fields.Monetary(
@@ -51,6 +52,7 @@ class SaleOrder(models.Model):
         compute_sudo=True,
         store=False,
         copy=False,
+        help="Remaining retention amount still to be deducted on future invoices for this order (Retention Amount minus Retention Withheld).",
     )
 
     # -------------------------

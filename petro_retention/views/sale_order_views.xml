@@ -22,6 +22,10 @@
                             <field name="retention_remaining" readonly="1"/>
                         </group>
                     </group>
+                    <div class="text-muted mt-2">
+                        <div><strong>Retention Withheld:</strong> Total retention already deducted on posted invoices for this order.</div>
+                        <div><strong>Retention Remaining:</strong> Remaining retention left to be deducted on future invoices (Retention Amount − Retention Withheld).</div>
+                    </div>
                 </page>
             </xpath>
 
