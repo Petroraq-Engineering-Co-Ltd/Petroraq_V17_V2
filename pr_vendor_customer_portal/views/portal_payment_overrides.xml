@@ -100,7 +100,7 @@
             <t t-set="retention_amount"
                t-value="invoice.retention_deduct_amount or 0.0"/>
             <t t-set="total_after_retention"
-               t-value="invoice.amount_total - retention_amount"/>
+               t-value="invoice.amount_total if invoice.has_retention_line else (invoice.amount_total - retention_amount)"/>
             <t t-set="document_label"
                t-value="'Vendor Bill' if invoice.move_type in ('in_invoice', 'in_refund') else 'Credit Note' if invoice.move_type == 'out_refund' else 'Tax Invoice'"/>
 

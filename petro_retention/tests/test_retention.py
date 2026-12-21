@@ -275,3 +275,32 @@ class TestPetroRetention(TransactionCase):
         # Posted when residual <= retention (e.g. 115 residual): clamped to 0.0
         move.write({"amount_residual": 115.0})
         self.assertAlmostEqual(move.amount_due_after_retention, 0.0)
+
+    def test_untaxed_retention_without_invoice_line(self):
+        tax_15 = self.env["account.tax"].create(
+            {
+                "name": "Retention Line VAT 15%",
+                "amount": 15.0,
+                "amount_type": "percent",
+                "type_tax_use": "sale",
+            }
+        )
+        order = self._create_sale_order(price_unit=1000.0, qty=1.0)
+        order.order_line[0].tax_id = [(6, 0, [tax_15.id])]
+        order.retention_base = "untaxed"
+        order.retention_percent = 8.0
+        order.action_confirm()
+
+        move = order._create_invoices()
+        self.assertFalse(move.has_retention_line)
+        self.assertAlmostEqual(move.amount_untaxed, 1000.0)
+        self.assertAlmostEqual(move.amount_tax, 150.0)
+        self.assertAlmostEqual(move.amount_total, 1150.0)
+        self.assertAlmostEqual(move.retention_untaxed_amount, 80.0)
+        self.assertAlmostEqual(move.retention_tax_amount, 12.0)
+        self.assertAlmostEqual(move.retention_deduct_amount, 92.0)
+        self.assertAlmostEqual(move.amount_due_after_retention, 1058.0)
+
+        # Paying 1058.0 leaves 92.0 retention in amount_residual (Partially Paid) while amount_due_after_retention == 0.0
+        move.write({"state": "posted", "amount_residual": 92.0})
+        self.assertAlmostEqual(move.amount_due_after_retention, 0.0)

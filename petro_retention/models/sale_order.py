@@ -42,6 +42,7 @@ class SaleOrder(models.Model):
         compute_sudo=True,
         store=False,
         copy=False,
+        help="Total retention amount already deducted across posted customer invoices for this order.",
     )
 
     retention_remaining = fields.Monetary(
@@ -51,6 +52,7 @@ class SaleOrder(models.Model):
         compute_sudo=True,
         store=False,
         copy=False,
+        help="Remaining retention amount still to be deducted on future invoices for this order (Retention Amount minus Retention Withheld).",
     )
 
     # -------------------------
@@ -151,6 +153,7 @@ class SaleOrder(models.Model):
             invoice_lines = move.invoice_line_ids.filtered(
                 lambda l: l.display_type in (False, "product")
                 and not getattr(l, "is_downpayment", False)
+                and not l.is_retention_line
                 and not ("dp_source_sale_line_id" in l._fields and l.dp_source_sale_line_id)
             )
             for order in move.invoice_line_ids.mapped("sale_line_ids.order_id"):
