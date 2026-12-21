@@ -221,26 +221,39 @@ class RFQComparisonWizard(models.TransientModel):
             )
 
         if self.requisition_id:
-            purchased_quantities = self.requisition_id._get_purchased_requisition_line_quantities()
+            purchased_amounts = self.requisition_id._get_purchased_requisition_line_amounts()
+            company_currency = self.env.company.currency_id
+            currency_rounding = company_currency.rounding if company_currency else 0.01
+            selected_by_req_line = {}
             for vendor_lines in grouped_by_vendor.values():
-                for line, _offer in vendor_lines:
+                for line, offer in vendor_lines:
                     req_line = line.requisition_line_id
                     if not req_line and self.requisition_id:
                         req_line = self.requisition_id.line_ids.filtered(lambda rl: rl.description == line.product_id)[:1]
                     if req_line:
-                        ordered_so_far = purchased_quantities.get(req_line.id, 0.0)
-                        remaining_demand = max((req_line.quantity or 0.0) - ordered_so_far, 0.0)
-                        if float_compare(line.quantity, remaining_demand, precision_digits=3) > 0:
-                            raise UserError(
-                                _("Selected quantity %(qty)s for product '%(product)s' exceeds remaining requisition quantity %(rem)s (Demand: %(demand)s, Already Ordered: %(ordered)s).")
-                                % {
-                                    "qty": line.quantity,
-                                    "product": line.product_id.display_name,
-                                    "rem": remaining_demand,
-                                    "demand": req_line.quantity,
-                                    "ordered": ordered_so_far,
-                                }
-                            )
+                        selected_by_req_line.setdefault(req_line, 0.0)
+                        selected_by_req_line[req_line] += (line.quantity or 0.0) * (offer.unit_price or 0.0)
+
+            for req_line, selected_amount in selected_by_req_line.items():
+                pr_line_budget = (req_line.quantity or 0.0) * (req_line.unit_price or 0.0)
+                ordered_so_far = purchased_amounts.get(req_line.id, 0.0)
+                remaining_budget = max(pr_line_budget - ordered_so_far, 0.0)
+                if float_compare(selected_amount, remaining_budget, precision_rounding=currency_rounding) > 0:
+                    product_label = (
+                        req_line.description.display_name
+                        if req_line.description
+                        else req_line.budgetary_description or ""
+                    )
+                    raise UserError(
+                        _("Selected line total %(amount)s for product '%(product)s' exceeds remaining PR line budget %(rem)s (Budget: %(budget)s, Already Ordered: %(ordered)s).")
+                        % {
+                            "amount": company_currency.round(selected_amount) if company_currency else round(selected_amount, 2),
+                            "product": product_label,
+                            "rem": company_currency.round(remaining_budget) if company_currency else round(remaining_budget, 2),
+                            "budget": company_currency.round(pr_line_budget) if company_currency else round(pr_line_budget, 2),
+                            "ordered": company_currency.round(ordered_so_far) if company_currency else round(ordered_so_far, 2),
+                        }
+                    )
 
         selected_amounts = {}
         for vendor_lines in grouped_by_vendor.values():
