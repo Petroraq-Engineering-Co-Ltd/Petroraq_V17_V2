@@ -37,11 +37,25 @@ class AccountMove(models.Model):
         copy=False,
         help="Remaining amount due excluding the retention deduction.",
     )
+    has_retention_line = fields.Boolean(
+        string="Has Retention Line",
+        compute="_compute_has_retention_line",
+        store=True,
+        copy=False,
+    )
+
+    @api.depends("invoice_line_ids.is_retention_line")
+    def _compute_has_retention_line(self):
+        for move in self:
+            move.has_retention_line = bool(
+                move.invoice_line_ids.filtered("is_retention_line")
+            )
 
     @api.depends(
         "invoice_line_ids.price_subtotal",
         "invoice_line_ids.price_total",
         "invoice_line_ids.display_type",
+        "invoice_line_ids.is_retention_line",
         "invoice_line_ids.sale_line_ids.order_id.retention_base",
         "invoice_line_ids.sale_line_ids.order_id.retention_percent",
         "invoice_line_ids.sale_line_ids.order_id.retention_amount_total",
@@ -56,10 +70,22 @@ class AccountMove(models.Model):
                 continue
 
             currency = move.currency_id or move.company_id.currency_id
-            # Exclude sections/notes/tax/payment_term lines, down payments, and DP deduction lines.
+            retention_lines = move.invoice_line_ids.filtered(
+                lambda l: l.display_type in (False, "product") and l.is_retention_line
+            )
+            if retention_lines:
+                untaxed = currency.round(-sum(retention_lines.mapped("price_subtotal")) or 0.0)
+                total = currency.round(-sum(retention_lines.mapped("price_total")) or 0.0)
+                move.retention_deduct_amount = max(0.0, total)
+                move.retention_untaxed_amount = max(0.0, untaxed)
+                move.retention_tax_amount = max(0.0, currency.round(total - untaxed))
+                continue
+
+            # Exclude sections/notes/tax/payment_term lines, down payments, DP deduction lines, and retention lines.
             valid_lines = move.invoice_line_ids.filtered(
                 lambda l: l.display_type in (False, "product")
                 and not getattr(l, "is_downpayment", False)
+                and not l.is_retention_line
                 and not ("dp_source_sale_line_id" in l._fields and l.dp_source_sale_line_id)
             )
             sale_orders = valid_lines.mapped("sale_line_ids.order_id").filtered(
@@ -116,7 +142,7 @@ class AccountMove(models.Model):
             move.retention_untaxed_amount = currency.round(retention_untaxed_total)
             move.retention_tax_amount = currency.round(retention_tax_total)
 
-    @api.depends("move_type", "state", "amount_total", "amount_residual", "retention_deduct_amount")
+    @api.depends("move_type", "state", "amount_total", "amount_residual", "retention_deduct_amount", "has_retention_line")
     def _compute_amount_due_after_retention(self):
         for move in self:
             if move.move_type != "out_invoice":
@@ -124,8 +150,21 @@ class AccountMove(models.Model):
                 continue
             currency = move.currency_id or move.company_id.currency_id
             base_due = move.amount_total if move.state == "draft" else move.amount_residual
+            if move.has_retention_line:
+                move.amount_due_after_retention = max(0.0, currency.round(base_due or 0.0))
+                continue
             retention = move.retention_deduct_amount or 0.0
             move.amount_due_after_retention = max(
                 0.0,
                 currency.round((base_due or 0.0) - retention),
             )
+
+
+class AccountMoveLine(models.Model):
+    _inherit = "account.move.line"
+
+    is_retention_line = fields.Boolean(
+        string="Is Retention Deduction Line",
+        default=False,
+        copy=False,
+    )

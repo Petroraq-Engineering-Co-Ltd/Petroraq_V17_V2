@@ -6,10 +6,18 @@
         <field name="inherit_id" ref="account.view_move_form"/>
         <field name="arch" type="xml">
             <xpath expr="//field[@name='amount_total']" position="after">
-                <field name="retention_deduct_amount" readonly="1"
-                       invisible="retention_deduct_amount == 0.0"/>
-                <field name="retention_tax_amount" readonly="1"
+                <field name="retention_untaxed_amount"
+                       string="Retention (Excl. VAT)"
+                       readonly="1"
                        invisible="retention_tax_amount == 0.0"/>
+                <field name="retention_tax_amount"
+                       string="Retention VAT"
+                       readonly="1"
+                       invisible="retention_tax_amount == 0.0"/>
+                <field name="retention_deduct_amount"
+                       string="Total Retention"
+                       readonly="1"
+                       invisible="retention_deduct_amount == 0.0"/>
             </xpath>
             <xpath expr="//group[hasclass('oe_subtotal_footer')]/field[@name='amount_residual']" position="after">
                 <field name="amount_due_after_retention"

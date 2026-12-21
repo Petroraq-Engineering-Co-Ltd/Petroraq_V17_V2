@@ -392,7 +392,7 @@
                                                                 إجمالي المبلغ المستحق
                                                             </td>
                             </tr>
-                            <t t-set="fixed_payable" t-value="o.amount_total - (o.retention_deduct_amount or 0.0)"/>
+                            <t t-set="fixed_payable" t-value="o.amount_total if o.has_retention_line else (o.amount_total - (o.retention_deduct_amount or 0.0))"/>
                             <t t-set="has_retention_tax" t-value="not o.currency_id.is_zero(o.retention_tax_amount or 0.0)"/>
                             <t t-set="retention_display_amount" t-value="o.retention_untaxed_amount if has_retention_tax else o.retention_deduct_amount"/>
                             <tr t-if="not o.currency_id.is_zero(o.retention_deduct_amount or 0.0)">
