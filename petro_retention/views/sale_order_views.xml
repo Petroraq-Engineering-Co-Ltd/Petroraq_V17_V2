@@ -6,11 +6,23 @@
         <field name="inherit_id" ref="sale.view_order_form"/>
         <field name="arch" type="xml">
 
-            <!-- Put it inside "Invoicing" tab -->
+            <xpath expr="//header" position="inside">
+                <button name="action_create_retention_invoice"
+                        string="Create Retention Invoice"
+                        type="object"
+                        class="btn-secondary"
+                        invisible="state != 'sale' or retention_to_invoice &lt;= 0"/>
+            </xpath>
+
+            <!-- Put it inside "Retention" tab -->
             <xpath expr="//notebook" position="inside">
                 <page string="Retention">
-
-
+                    <div class="mb-2" invisible="state != 'sale' or retention_to_invoice &lt;= 0">
+                        <button name="action_create_retention_invoice"
+                                string="Create Retention Invoice"
+                                type="object"
+                                class="btn-primary"/>
+                    </div>
                     <group string="Retention">
                         <group>
                             <field name="retention_base" readonly="state in ('sale', 'done', 'cancel') or locked"/>
@@ -20,11 +32,14 @@
                         <group>
                             <field name="retention_withheld_total" readonly="1"/>
                             <field name="retention_remaining" readonly="1"/>
+                            <field name="retention_invoiced_amount" readonly="1"/>
+                            <field name="retention_to_invoice" readonly="1"/>
                         </group>
                     </group>
                     <div class="text-muted mt-2">
-                        <div><strong>Retention Withheld:</strong> Total retention already deducted on posted invoices for this order.</div>
-                        <div><strong>Retention Remaining:</strong> Remaining retention left to be deducted on future invoices (Retention Amount − Retention Withheld).</div>
+                        <div><strong>Retention Withheld:</strong> Total retention already deducted on posted regular invoices for this order.</div>
+                        <div><strong>Retention Remaining:</strong> Remaining retention left to be deducted on future regular invoices (Retention Amount − Retention Withheld).</div>
+                        <div><strong>Retention Invoiced:</strong> Total retention already billed via separate retention invoices for this order.</div>
                     </div>
                 </page>
             </xpath>

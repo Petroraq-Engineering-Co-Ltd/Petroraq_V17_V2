@@ -97,10 +97,6 @@
                t-value="invoice_lines.filtered(lambda line: line.is_downpayment)"/>
             <t t-set="downpayment_total"
                t-value="sum(downpayment_lines.mapped('price_subtotal'))"/>
-            <t t-set="retention_amount"
-               t-value="invoice.retention_deduct_amount or 0.0"/>
-            <t t-set="total_after_retention"
-               t-value="invoice.amount_total if invoice.has_retention_line else (invoice.amount_total - retention_amount)"/>
             <t t-set="document_label"
                t-value="'Vendor Bill' if invoice.move_type in ('in_invoice', 'in_refund') else 'Credit Note' if invoice.move_type == 'out_refund' else 'Tax Invoice'"/>
 
@@ -243,26 +239,6 @@
                     <div>
                         <span>Total Taxed Amount</span>
                         <strong t-out="invoice.amount_total"
-                                t-options="{'widget': 'monetary', 'display_currency': invoice.currency_id}"/>
-                    </div>
-                    <div t-if="not invoice.currency_id.is_zero(retention_amount)"
-                         class="o_pr_invoice_retention">
-                        <span>
-                            Retention
-                            <t t-if="invoice.retention_percent">
-                                (<t t-out="'%g' % invoice.retention_percent"/>%)
-                            </t>
-                        </span>
-                        <strong>
-                            -
-                            <t t-out="abs(retention_amount)"
-                               t-options="{'widget': 'monetary', 'display_currency': invoice.currency_id}"/>
-                        </strong>
-                    </div>
-                    <div t-if="not invoice.currency_id.is_zero(retention_amount)"
-                         class="o_pr_invoice_total_due">
-                        <span>Total Due After Retention</span>
-                        <strong t-out="total_after_retention"
                                 t-options="{'widget': 'monetary', 'display_currency': invoice.currency_id}"/>
                     </div>
                     <div class="o_pr_invoice_outstanding">
