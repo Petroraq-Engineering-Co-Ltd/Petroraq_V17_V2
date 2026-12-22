@@ -393,56 +393,6 @@
                                                                 إجمالي المبلغ المستحق
                                                             </td>
                             </tr>
-                            <t t-set="fixed_payable" t-value="o.amount_total if o.has_retention_line else (o.amount_total - (o.retention_deduct_amount or 0.0))"/>
-                            <t t-set="has_retention_tax" t-value="not o.currency_id.is_zero(o.retention_tax_amount or 0.0)"/>
-                            <t t-set="retention_display_amount" t-value="o.retention_untaxed_amount if has_retention_tax else o.retention_deduct_amount"/>
-                            <tr t-if="not o.currency_id.is_zero(o.retention_deduct_amount or 0.0)">
-                                <td width="35%" style="border:1px solid #000000;">
-                                                                Retention
-                                                                <span t-if="o.retention_percent">
-                                                                    (
-                                                                    <t t-esc="('%g' % (o.retention_percent or 0.0))"/>%
-                                                                    )
-                                                                </span>
-                                </td>
-                                <td width="23%" style="text-align:center;border:1px solid #000000">
-                                    <span>
-                                                                    -
-                                                                    <t t-esc="abs(retention_display_amount)" t-options="{&quot;widget&quot;: &quot;monetary&quot;, &quot;display_currency&quot;: o.currency_id}"/>
-                                    </span>
-                                </td>
-                                <td width="42%" style="text-align:right;border:1px solid #000000">
-                                    <span t-if="o.retention_percent">
-                                        <span dir="ltr">
-                                                                        (
-                                                                        <t t-esc="('%g' % (o.retention_percent or 0.0))             .translate(str.maketrans('0123456789','٠١٢٣٤٥٦٧٨٩'))"/>
-                                                                        ٪
-                                                                        )
-                                                                    </span>
-                                    </span>
-                                                                خصم الاستبقاء
-
-                                                            </td>
-                            </tr>
-                            <tr t-if="not o.currency_id.is_zero(o.retention_deduct_amount or 0.0) and has_retention_tax">
-                                <td width="35%" style="border:1px solid #000000;">Retention VAT</td>
-                                <td width="23%" style="text-align:center;border:1px solid #000000">
-                                    <span>
-                                        -
-                                        <t t-esc="abs(o.retention_tax_amount)" t-options="{&quot;widget&quot;: &quot;monetary&quot;, &quot;display_currency&quot;: o.currency_id}"/>
-                                    </span>
-                                </td>
-                                <td width="42%" style="text-align:right;border:1px solid #000000">ضريبة خصم الاستبقاء</td>
-                            </tr>
-                            <tr t-if="not o.currency_id.is_zero(o.retention_deduct_amount or 0.0)">
-                                <td width="35%" style="border:1px solid #000000;">Payable after retention</td>
-                                <td width="23%" style="text-align:center;border:1px solid #000000">
-                                    <span t-esc="fixed_payable" t-options="{&quot;widget&quot;: &quot;monetary&quot;, &quot;display_currency&quot;: o.currency_id}"/>
-                                </td>
-                                <td width="42%" style="text-align:right;border:1px solid #000000">
-                                                                إجمالي المبلغ المستحق
-                                                            </td>
-                            </tr>
                             <t t-set="paid_amount" t-value="(o.amount_total or 0.0) - (o.amount_residual or 0.0)"/>
                             <t t-set="has_payment" t-value="o.state == 'posted' and paid_amount &gt; 0 and not o.currency_id.is_zero(paid_amount)"/>
                             <tr t-if="has_payment">
@@ -461,13 +411,6 @@
                                     <span t-esc="o.amount_residual" t-options="{&quot;widget&quot;: &quot;monetary&quot;, &quot;display_currency&quot;: o.currency_id}"/>
                                 </td>
                                 <td width="42%" style="text-align:right;border:1px solid #000000">المبلغ المتبقي المستحق</td>
-                            </tr>
-                            <tr t-if="has_payment and not o.currency_id.is_zero(o.retention_deduct_amount or 0.0)">
-                                <td width="35%" style="border:1px solid #000000;">Amount Due (Excl. Retention)</td>
-                                <td width="23%" style="text-align:center;border:1px solid #000000">
-                                    <span t-esc="o.amount_due_after_retention" t-options="{&quot;widget&quot;: &quot;monetary&quot;, &quot;display_currency&quot;: o.currency_id}"/>
-                                </td>
-                                <td width="42%" style="text-align:right;border:1px solid #000000">المبلغ المتبقي (بعد خصم الاستبقاء)</td>
                             </tr>
                         </table>
                         <t t-set="words_amount" t-value="o.amount_residual or 0.0"/>

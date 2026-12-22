@@ -43,6 +43,20 @@ class AccountMove(models.Model):
         store=True,
         copy=False,
     )
+    is_retention_invoice = fields.Boolean(
+        string="Is Retention Invoice",
+        default=False,
+        copy=False,
+        help="True when this invoice is a standalone invoice billing the order's retention amount.",
+    )
+    retention_sale_order_id = fields.Many2one(
+        "sale.order",
+        string="Retention Sale Order",
+        copy=False,
+        index=True,
+        ondelete="set null",
+        help="Sale Order for which this standalone retention invoice was created.",
+    )
 
     @api.depends("invoice_line_ids.is_retention_line")
     def _compute_has_retention_line(self):
@@ -52,6 +66,7 @@ class AccountMove(models.Model):
             )
 
     @api.depends(
+        "is_retention_invoice",
         "invoice_line_ids.price_subtotal",
         "invoice_line_ids.price_total",
         "invoice_line_ids.display_type",
@@ -63,7 +78,7 @@ class AccountMove(models.Model):
     )
     def _compute_retention_deduct_amount(self):
         for move in self:
-            if move.move_type != "out_invoice":
+            if move.move_type != "out_invoice" or move.is_retention_invoice:
                 move.retention_deduct_amount = 0.0
                 move.retention_untaxed_amount = 0.0
                 move.retention_tax_amount = 0.0
@@ -110,6 +125,7 @@ class AccountMove(models.Model):
 
                 other_posted = so.invoice_ids.filtered(
                     lambda m: m != move
+                    and not m.is_retention_invoice
                     and m.state == "posted"
                     and m.move_type in ("out_invoice", "out_refund")
                 )
@@ -142,7 +158,7 @@ class AccountMove(models.Model):
             move.retention_untaxed_amount = currency.round(retention_untaxed_total)
             move.retention_tax_amount = currency.round(retention_tax_total)
 
-    @api.depends("move_type", "state", "amount_total", "amount_residual", "retention_deduct_amount", "has_retention_line")
+    @api.depends("move_type", "state", "amount_total", "amount_residual", "retention_deduct_amount", "has_retention_line", "is_retention_invoice")
     def _compute_amount_due_after_retention(self):
         for move in self:
             if move.move_type != "out_invoice":
@@ -150,7 +166,7 @@ class AccountMove(models.Model):
                 continue
             currency = move.currency_id or move.company_id.currency_id
             base_due = move.amount_total if move.state == "draft" else move.amount_residual
-            if move.has_retention_line:
+            if move.has_retention_line or move.is_retention_invoice:
                 move.amount_due_after_retention = max(0.0, currency.round(base_due or 0.0))
                 continue
             retention = move.retention_deduct_amount or 0.0

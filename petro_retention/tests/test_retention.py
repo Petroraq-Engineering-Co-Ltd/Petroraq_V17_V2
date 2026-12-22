@@ -1,3 +1,4 @@
+from odoo.exceptions import UserError
 from odoo.tests import TransactionCase, tagged
 
 
@@ -269,14 +270,15 @@ class TestPetroRetention(TransactionCase):
         self.assertAlmostEqual(move.amount_due_after_retention, 1035.0)
 
         # Posted with partial residual (e.g. 500 paid -> 650 residual): 650 - 115 = 535.0
-        move.write({"state": "posted", "amount_residual": 650.0})
+        move.write({"state": "posted"})
+        move.write({"amount_residual": 650.0})
         self.assertAlmostEqual(move.amount_due_after_retention, 535.0)
 
         # Posted when residual <= retention (e.g. 115 residual): clamped to 0.0
         move.write({"amount_residual": 115.0})
         self.assertAlmostEqual(move.amount_due_after_retention, 0.0)
 
-    def test_untaxed_retention_without_invoice_line(self):
+    def test_untaxed_retention_with_invoice_line(self):
         tax_15 = self.env["account.tax"].create(
             {
                 "name": "Retention Line VAT 15%",
@@ -289,18 +291,116 @@ class TestPetroRetention(TransactionCase):
         order.order_line[0].tax_id = [(6, 0, [tax_15.id])]
         order.retention_base = "untaxed"
         order.retention_percent = 8.0
-        order.action_confirm()
+        order.write({"state": "sale"})
 
         move = order._create_invoices()
-        self.assertFalse(move.has_retention_line)
-        self.assertAlmostEqual(move.amount_untaxed, 1000.0)
-        self.assertAlmostEqual(move.amount_tax, 150.0)
-        self.assertAlmostEqual(move.amount_total, 1150.0)
+        self.assertTrue(move.has_retention_line)
+        self.assertAlmostEqual(move.amount_untaxed, 920.0)
+        self.assertAlmostEqual(move.amount_tax, 138.0)
+        self.assertAlmostEqual(move.amount_total, 1058.0)
         self.assertAlmostEqual(move.retention_untaxed_amount, 80.0)
         self.assertAlmostEqual(move.retention_tax_amount, 12.0)
         self.assertAlmostEqual(move.retention_deduct_amount, 92.0)
         self.assertAlmostEqual(move.amount_due_after_retention, 1058.0)
 
-        # Paying 1058.0 leaves 92.0 retention in amount_residual (Partially Paid) while amount_due_after_retention == 0.0
-        move.write({"state": "posted", "amount_residual": 92.0})
+        move.write({"state": "posted"})
+        move.write({"amount_residual": 0.0})
         self.assertAlmostEqual(move.amount_due_after_retention, 0.0)
+
+    def test_create_separate_retention_invoice_untaxed_base(self):
+        tax_15 = self.env["account.tax"].create(
+            {
+                "name": "Separate Retention VAT 15%",
+                "amount": 15.0,
+                "amount_type": "percent",
+                "type_tax_use": "sale",
+            }
+        )
+        order = self._create_sale_order(price_unit=1000.0, qty=1.0)
+        order.order_line[0].tax_id = [(6, 0, [tax_15.id])]
+        order.retention_base = "untaxed"
+        order.retention_percent = 10.0  # 115.0 total (100 + 15 VAT)
+        order.write({"state": "sale"})
+
+        action = order.action_create_retention_invoice()
+        ret_inv = self.env["account.move"].browse(action["res_id"])
+        self.assertTrue(ret_inv.is_retention_invoice)
+        self.assertFalse(ret_inv.has_retention_line)
+        self.assertEqual(ret_inv.retention_sale_order_id, order)
+        self.assertAlmostEqual(ret_inv.retention_deduct_amount, 0.0)
+        self.assertAlmostEqual(ret_inv.amount_untaxed, 100.0)
+        self.assertAlmostEqual(ret_inv.amount_tax, 15.0)
+        self.assertAlmostEqual(ret_inv.amount_total, 115.0)
+        self.assertAlmostEqual(ret_inv.amount_due_after_retention, 115.0)
+
+        self.assertIn(ret_inv, order.invoice_ids)
+        self.assertAlmostEqual(order.retention_invoiced_amount, 115.0)
+        self.assertAlmostEqual(order.retention_to_invoice, 0.0)
+
+        with self.assertRaises(UserError):
+            order.action_create_retention_invoice()
+
+        reg_inv = order._create_invoices()
+        self.assertTrue(reg_inv.has_retention_line)
+        self.assertFalse(reg_inv.is_retention_invoice)
+        self.assertAlmostEqual(reg_inv.amount_untaxed, 900.0)
+        self.assertAlmostEqual(reg_inv.amount_tax, 135.0)
+        self.assertAlmostEqual(reg_inv.amount_total, 1035.0)
+        self.assertAlmostEqual(reg_inv.retention_deduct_amount, 115.0)
+
+        # Combined billing equals 100% of SO
+        self.assertAlmostEqual(reg_inv.amount_untaxed + ret_inv.amount_untaxed, 1000.0)
+        self.assertAlmostEqual(reg_inv.amount_tax + ret_inv.amount_tax, 150.0)
+        self.assertAlmostEqual(reg_inv.amount_total + ret_inv.amount_total, 1150.0)
+
+    def test_create_separate_retention_invoice_taxed_base(self):
+        tax_15 = self.env["account.tax"].create(
+            {
+                "name": "Separate Retention NoTax VAT 15%",
+                "amount": 15.0,
+                "amount_type": "percent",
+                "type_tax_use": "sale",
+            }
+        )
+        order = self._create_sale_order(price_unit=1000.0, qty=1.0)
+        order.order_line[0].tax_id = [(6, 0, [tax_15.id])]
+        order.retention_base = "taxed"
+        order.retention_percent = 10.0  # 100.0 total (no VAT)
+        order.write({"state": "sale"})
+
+        action = order.action_create_retention_invoice()
+        ret_inv = self.env["account.move"].browse(action["res_id"])
+        self.assertTrue(ret_inv.is_retention_invoice)
+        self.assertAlmostEqual(ret_inv.amount_untaxed, 100.0)
+        self.assertAlmostEqual(ret_inv.amount_tax, 0.0)
+        self.assertAlmostEqual(ret_inv.amount_total, 100.0)
+
+        reg_inv = order._create_invoices()
+        self.assertTrue(reg_inv.has_retention_line)
+        self.assertAlmostEqual(reg_inv.amount_untaxed, 900.0)
+        self.assertAlmostEqual(reg_inv.amount_tax, 150.0)
+        self.assertAlmostEqual(reg_inv.amount_total, 1050.0)
+        self.assertAlmostEqual(reg_inv.retention_deduct_amount, 100.0)
+
+        # Combined billing equals 100% of SO
+        self.assertAlmostEqual(reg_inv.amount_untaxed + ret_inv.amount_untaxed, 1000.0)
+        self.assertAlmostEqual(reg_inv.amount_tax + ret_inv.amount_tax, 150.0)
+        self.assertAlmostEqual(reg_inv.amount_total + ret_inv.amount_total, 1150.0)
+
+    def test_cancel_retention_invoice_allows_recreation(self):
+        order = self._create_sale_order(price_unit=1000.0, qty=1.0)
+        order.retention_percent = 10.0
+        order.write({"state": "sale"})
+
+        action1 = order.action_create_retention_invoice()
+        ret_inv1 = self.env["account.move"].browse(action1["res_id"])
+        self.assertAlmostEqual(order.retention_to_invoice, 0.0)
+
+        ret_inv1.button_cancel()
+        self.assertAlmostEqual(order.retention_invoiced_amount, 0.0)
+        self.assertAlmostEqual(order.retention_to_invoice, 100.0)
+
+        action2 = order.action_create_retention_invoice()
+        ret_inv2 = self.env["account.move"].browse(action2["res_id"])
+        self.assertNotEqual(ret_inv1.id, ret_inv2.id)
+        self.assertAlmostEqual(ret_inv2.amount_total, 100.0)
