@@ -1236,6 +1236,37 @@ class TestEstimationQuotationRevision(TransactionCase):
         self.assertAlmostEqual(new_reached.quantity_percentage, 0.25)
         self.assertEqual(task.milestone_id, new_reached)
 
+    def test_invoiced_so_revision_skips_auto_work_order_creation(self):
+        """Confirming a revision of a partially/fully invoiced SO must not
+        auto-create a Work Order revision."""
+        quotation = self._prepare_confirmable_quotation()
+        quotation.action_confirm()
+
+        wo = self.env["pr.work.order"].create({
+            "name": "WO-TEST-INV-REV",
+            "sale_order_id": quotation.id,
+            "partner_id": self.partner.id,
+            "state": "approved",
+        })
+        quotation.with_context(skip_confirmation_approval_reset=True).write({
+            "work_order_id": wo.id,
+        })
+
+        invoice = quotation._create_invoices()
+        invoice.action_post()
+
+        rev_action = quotation._create_direct_quotation_revision()
+        rev_quo = self.env["sale.order"].browse(rev_action["res_id"])
+        rev_quo.order_line[0].write({"product_uom_qty": 20.0})
+        self._prepare_confirmable_quotation(rev_quo)
+        rev_quo.action_confirm()
+
+        self.assertFalse(rev_quo.work_order_id)
+        self.assertEqual(
+            self.env["pr.work.order"].search_count([("previous_revision_id", "=", wo.id)]),
+            0,
+        )
+
 
 
 

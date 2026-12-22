@@ -2072,7 +2072,12 @@ class SaleOrder(models.Model):
                     }
                 )
                 prev_wo = previous_wo_by_order.get(order.id)
-                if prev_wo and prev_wo.state not in ("draft", "cancel", "done") and hasattr(prev_wo, "_create_revision_for_sale_order"):
+                if (
+                    prev_wo
+                    and prev_wo.state not in ("draft", "cancel", "done")
+                    and hasattr(prev_wo, "_create_revision_for_sale_order")
+                    and not existing_so._is_partially_or_fully_invoiced()
+                ):
                     prev_wo._create_revision_for_sale_order(order)
                 elif order.work_order_id:
                     try:
@@ -2084,6 +2089,18 @@ class SaleOrder(models.Model):
                         pass
 
         return res
+
+    def _is_partially_or_fully_invoiced(self):
+        """Return True if the order has any posted customer invoice or invoiced line qty."""
+        self.ensure_one()
+        if self.invoice_ids.filtered(lambda m: m.state == "posted" and m.move_type == "out_invoice"):
+            return True
+        precision_qty = self.env["decimal.precision"].precision_get("Product Unit of Measure")
+        return any(
+            float_compare(l.qty_invoiced or 0.0, 0.0, precision_digits=precision_qty) > 0
+            for l in self.order_line
+            if not l.display_type
+        )
 
     def action_confirm_after_approval(self):
         """Explicit UI entry point; action_confirm remains the server-side guard."""
