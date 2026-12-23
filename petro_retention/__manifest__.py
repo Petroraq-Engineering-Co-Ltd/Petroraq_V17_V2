@@ -3,7 +3,7 @@
     "version": "17.0.1.0.3",
     "category": "Sales",
     "summary": "Deduct retention % from each invoice like downpayment deduction.",
-    "depends": ["sale", "account"],
+    "depends": ["sale", "account", "l10n_sa_edi"],
     "data": [
         "data/retention_product.xml",
         "views/res_config_settings_views.xml",

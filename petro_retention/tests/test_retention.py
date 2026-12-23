@@ -610,6 +610,8 @@ class TestPetroRetention(TransactionCase):
         reg_inv = order._create_invoices()
         ret_line = reg_inv.invoice_line_ids.filtered("is_retention_line")
         self.assertEqual(len(ret_line), 1)
+        self.assertEqual(ret_line.quantity, 1.0)
+        self.assertAlmostEqual(ret_line.price_unit, -100.0)
         self.assertEqual(ret_line.tax_ids, zero_tax)
         self.assertAlmostEqual(reg_inv.amount_tax, 150.0)
         self.assertAlmostEqual(reg_inv.amount_total, 1050.0)
@@ -643,3 +645,49 @@ class TestPetroRetention(TransactionCase):
         # Deleting the draft invoice itself must still succeed
         reg_inv.unlink()
         self.assertFalse(reg_inv.exists())
+
+    def test_zatca_tax_subtotal_preserves_negative_allowance_base(self):
+        zero_tax = self.env["account.tax"].create(
+            {
+                "name": "ZATCA Zero 0%",
+                "amount": 0.0,
+                "amount_type": "percent",
+                "type_tax_use": "sale",
+            }
+        )
+        vat_15 = self.env["account.tax"].create(
+            {
+                "name": "ZATCA VAT 15%",
+                "amount": 15.0,
+                "amount_type": "percent",
+                "type_tax_use": "sale",
+            }
+        )
+        self.env["ir.config_parameter"].sudo().set_param(
+            "petro_retention.retention_untaxed_tax_id", str(zero_tax.id)
+        )
+        order = self._create_sale_order(price_unit=1000.0, qty=1.0)
+        order.order_line[0].tax_id = [(6, 0, [vat_15.id])]
+        order.retention_base = "untaxed"
+        order.retention_percent = 20.0
+        order.write({"state": "sale"})
+
+        inv = order._create_invoices()
+        if "edi_format_ids" in inv.journal_id._fields and inv.journal_id.edi_format_ids:
+            inv.journal_id.edi_format_ids = [(5, 0, 0)]
+        inv.action_post()
+
+        edi = self.env["account.edi.xml.ubl_21.zatca"]
+        taxes_vals = inv._prepare_invoice_aggregated_taxes(
+            filter_tax_values_to_apply=lambda l, t: not self.env["account.tax"].browse(t["id"]).l10n_sa_is_retention
+        )
+        # Ensure _tax_category_vals_ exists as in _export_invoice_vals
+        for val in taxes_vals["tax_details"].values():
+            val.setdefault("_tax_category_vals_", {"percent": val["tax"].amount if val.get("tax") else 0.0})
+
+        totals = edi._get_invoice_tax_totals_vals_list(inv, taxes_vals)
+        by_percent = {s["percent"]: s for s in totals[0]["tax_subtotal_vals"]}
+        self.assertAlmostEqual(by_percent[15.0]["taxable_amount"], 1000.0)
+        self.assertAlmostEqual(by_percent[15.0]["tax_amount"], 150.0)
+        self.assertAlmostEqual(by_percent[0.0]["taxable_amount"], -200.0)
+        self.assertAlmostEqual(by_percent[0.0]["tax_amount"], 0.0)
