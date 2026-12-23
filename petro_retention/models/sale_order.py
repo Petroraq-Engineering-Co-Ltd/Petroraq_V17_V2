@@ -229,8 +229,8 @@ class SaleOrder(models.Model):
                 {
                     "product_id": retention_product.id,
                     "name": line_name,
-                    "quantity": quantity_sign * 1.0,
-                    "price_unit": target_amount,
+                    "quantity": 1.0,
+                    "price_unit": quantity_sign * target_amount,
                     "tax_ids": [Command.set(untaxed_tax.ids)] if untaxed_tax else [Command.clear()],
                     "is_retention_line": is_retention_line,
                 }
@@ -242,8 +242,8 @@ class SaleOrder(models.Model):
                 {
                     "product_id": retention_product.id,
                     "name": line_name,
-                    "quantity": quantity_sign * 1.0,
-                    "price_unit": target_amount,
+                    "quantity": 1.0,
+                    "price_unit": quantity_sign * target_amount,
                     "tax_ids": [Command.clear()],
                     "is_retention_line": is_retention_line,
                 }
@@ -281,8 +281,8 @@ class SaleOrder(models.Model):
                 {
                     "product_id": retention_product.id,
                     "name": line_name,
-                    "quantity": quantity_sign * 1.0,
-                    "price_unit": price_unit,
+                    "quantity": 1.0,
+                    "price_unit": quantity_sign * price_unit,
                     "tax_ids": [Command.set(list(tax_key))] if tax_key else [Command.clear()],
                     "is_retention_line": is_retention_line,
                 }
