@@ -307,6 +307,49 @@ class TestPetroRetention(TransactionCase):
         move.write({"amount_residual": 0.0})
         self.assertAlmostEqual(move.amount_due_after_retention, 0.0)
 
+    def _get_direct_payment_journal(self):
+        journal = self.env["account.journal"].search(
+            [("company_id", "=", self.env.company.id), ("type", "=", "cash")],
+            limit=1,
+        )
+        if not journal:
+            cash_account = self.env["account.account"].create(
+                {
+                    "name": "Retention Test Cash",
+                    "code": "101999",
+                    "account_type": "asset_cash",
+                    "company_id": self.env.company.id,
+                }
+            )
+            journal = self.env["account.journal"].create(
+                {
+                    "name": "Retention Test Cash Journal",
+                    "type": "cash",
+                    "code": "RTCJ",
+                    "default_account_id": cash_account.id,
+                    "company_id": self.env.company.id,
+                }
+            )
+        for line in journal.inbound_payment_method_line_ids:
+            line.payment_account_id = journal.default_account_id
+        return journal
+
+    def _mark_invoice_paid(self, move):
+        if move.state == "draft":
+            if "edi_format_ids" in move.journal_id._fields and move.journal_id.edi_format_ids:
+                move.journal_id.edi_format_ids = [(5, 0, 0)]
+            move.action_post()
+        journal = self._get_direct_payment_journal()
+        self.env["account.payment.register"].with_context(
+            active_model="account.move",
+            active_ids=move.ids,
+        ).create(
+            {
+                "journal_id": journal.id,
+                "payment_date": move.invoice_date or move.date,
+            }
+        ).action_create_payments()
+
     def test_create_separate_retention_invoice_untaxed_base(self):
         tax_15 = self.env["account.tax"].create(
             {
@@ -321,6 +364,15 @@ class TestPetroRetention(TransactionCase):
         order.retention_base = "untaxed"
         order.retention_percent = 10.0  # 115.0 total (100 + 15 VAT)
         order.write({"state": "sale"})
+
+        reg_inv = order._create_invoices()
+        self.assertTrue(reg_inv.has_retention_line)
+        self.assertFalse(reg_inv.is_retention_invoice)
+        self.assertAlmostEqual(reg_inv.amount_untaxed, 900.0)
+        self.assertAlmostEqual(reg_inv.amount_tax, 135.0)
+        self.assertAlmostEqual(reg_inv.amount_total, 1035.0)
+        self.assertAlmostEqual(reg_inv.retention_deduct_amount, 115.0)
+        self._mark_invoice_paid(reg_inv)
 
         action = order.action_create_retention_invoice()
         ret_inv = self.env["account.move"].browse(action["res_id"])
@@ -339,14 +391,6 @@ class TestPetroRetention(TransactionCase):
 
         with self.assertRaises(UserError):
             order.action_create_retention_invoice()
-
-        reg_inv = order._create_invoices()
-        self.assertTrue(reg_inv.has_retention_line)
-        self.assertFalse(reg_inv.is_retention_invoice)
-        self.assertAlmostEqual(reg_inv.amount_untaxed, 900.0)
-        self.assertAlmostEqual(reg_inv.amount_tax, 135.0)
-        self.assertAlmostEqual(reg_inv.amount_total, 1035.0)
-        self.assertAlmostEqual(reg_inv.retention_deduct_amount, 115.0)
 
         # Combined billing equals 100% of SO
         self.assertAlmostEqual(reg_inv.amount_untaxed + ret_inv.amount_untaxed, 1000.0)
@@ -368,19 +412,20 @@ class TestPetroRetention(TransactionCase):
         order.retention_percent = 10.0  # 100.0 total (no VAT)
         order.write({"state": "sale"})
 
-        action = order.action_create_retention_invoice()
-        ret_inv = self.env["account.move"].browse(action["res_id"])
-        self.assertTrue(ret_inv.is_retention_invoice)
-        self.assertAlmostEqual(ret_inv.amount_untaxed, 100.0)
-        self.assertAlmostEqual(ret_inv.amount_tax, 0.0)
-        self.assertAlmostEqual(ret_inv.amount_total, 100.0)
-
         reg_inv = order._create_invoices()
         self.assertTrue(reg_inv.has_retention_line)
         self.assertAlmostEqual(reg_inv.amount_untaxed, 900.0)
         self.assertAlmostEqual(reg_inv.amount_tax, 150.0)
         self.assertAlmostEqual(reg_inv.amount_total, 1050.0)
         self.assertAlmostEqual(reg_inv.retention_deduct_amount, 100.0)
+        self._mark_invoice_paid(reg_inv)
+
+        action = order.action_create_retention_invoice()
+        ret_inv = self.env["account.move"].browse(action["res_id"])
+        self.assertTrue(ret_inv.is_retention_invoice)
+        self.assertAlmostEqual(ret_inv.amount_untaxed, 100.0)
+        self.assertAlmostEqual(ret_inv.amount_tax, 0.0)
+        self.assertAlmostEqual(ret_inv.amount_total, 100.0)
 
         # Combined billing equals 100% of SO
         self.assertAlmostEqual(reg_inv.amount_untaxed + ret_inv.amount_untaxed, 1000.0)
@@ -391,6 +436,9 @@ class TestPetroRetention(TransactionCase):
         order = self._create_sale_order(price_unit=1000.0, qty=1.0)
         order.retention_percent = 10.0
         order.write({"state": "sale"})
+
+        reg_inv = order._create_invoices()
+        self._mark_invoice_paid(reg_inv)
 
         action1 = order.action_create_retention_invoice()
         ret_inv1 = self.env["account.move"].browse(action1["res_id"])
@@ -404,3 +452,130 @@ class TestPetroRetention(TransactionCase):
         ret_inv2 = self.env["account.move"].browse(action2["res_id"])
         self.assertNotEqual(ret_inv1.id, ret_inv2.id)
         self.assertAlmostEqual(ret_inv2.amount_total, 100.0)
+
+    def test_retention_invoice_requires_fully_invoiced_posted_and_paid(self):
+        order = self._create_sale_order(price_unit=1000.0, qty=2.0)
+        order.retention_percent = 10.0
+        order.write({"state": "sale"})
+
+        # 1. Not invoiced at all -> blocked
+        with self.assertRaises(UserError):
+            order.action_create_retention_invoice()
+
+        # 2. Partially invoiced -> blocked even if partial invoice is posted and paid
+        order.order_line[0].product_uom_qty = 2.0
+        inv1 = self.env["account.move"].create(
+            {
+                "move_type": "out_invoice",
+                "partner_id": self.partner.id,
+                "invoice_line_ids": [
+                    (
+                        0,
+                        0,
+                        {
+                            "product_id": self.product.id,
+                            "quantity": 1.0,
+                            "price_unit": 1000.0,
+                            "sale_line_ids": [(6, 0, order.order_line.ids)],
+                            "tax_ids": [(6, 0, [])],
+                        },
+                    )
+                ],
+            }
+        )
+        self._mark_invoice_paid(inv1)
+        self.assertNotEqual(order.invoice_status, "invoiced")
+        with self.assertRaises(UserError):
+            order.action_create_retention_invoice()
+
+        # 3. Remaining quantity invoiced in draft -> blocked because unposted
+        inv2 = self.env["account.move"].create(
+            {
+                "move_type": "out_invoice",
+                "partner_id": self.partner.id,
+                "invoice_line_ids": [
+                    (
+                        0,
+                        0,
+                        {
+                            "product_id": self.product.id,
+                            "quantity": 1.0,
+                            "price_unit": 1000.0,
+                            "sale_line_ids": [(6, 0, order.order_line.ids)],
+                            "tax_ids": [(6, 0, [])],
+                        },
+                    )
+                ],
+            }
+        )
+        self.assertEqual(order.invoice_status, "invoiced")
+        with self.assertRaises(UserError):
+            order.action_create_retention_invoice()
+
+        # 4. Posted but not paid ('not_paid') -> blocked
+        if "edi_format_ids" in inv2.journal_id._fields and inv2.journal_id.edi_format_ids:
+            inv2.journal_id.edi_format_ids = [(5, 0, 0)]
+        inv2.action_post()
+        self.assertEqual(inv2.payment_state, "not_paid")
+        with self.assertRaises(UserError):
+            order.action_create_retention_invoice()
+
+        # 5. Cancelled invoice does not block once valid invoices are posted and paid
+        cancelled_inv = self.env["account.move"].create(
+            {
+                "move_type": "out_invoice",
+                "partner_id": self.partner.id,
+                "invoice_line_ids": [
+                    (
+                        0,
+                        0,
+                        {
+                            "product_id": self.product.id,
+                            "quantity": 1.0,
+                            "price_unit": 1000.0,
+                            "sale_line_ids": [(6, 0, order.order_line.ids)],
+                            "tax_ids": [(6, 0, [])],
+                        },
+                    )
+                ],
+            }
+        )
+        cancelled_inv.button_cancel()
+        self._mark_invoice_paid(inv2)
+        self.assertEqual(inv2.payment_state, "paid")
+
+        action = order.action_create_retention_invoice()
+        ret_inv = self.env["account.move"].browse(action["res_id"])
+        self.assertTrue(ret_inv.is_retention_invoice)
+        self.assertAlmostEqual(ret_inv.amount_total, 200.0)
+
+    def test_retention_invoice_blocks_in_payment_invoice(self):
+        bank_journal = self.env["account.journal"].search(
+            [("company_id", "=", self.env.company.id), ("type", "=", "bank")],
+            limit=1,
+        )
+        if not bank_journal or not self.env.company.account_journal_payment_debit_account_id:
+            return
+
+        order = self._create_sale_order(price_unit=1000.0, qty=1.0)
+        order.retention_percent = 10.0
+        order.write({"state": "sale"})
+
+        inv = order._create_invoices()
+        if "edi_format_ids" in inv.journal_id._fields and inv.journal_id.edi_format_ids:
+            inv.journal_id.edi_format_ids = [(5, 0, 0)]
+        inv.action_post()
+        for line in bank_journal.inbound_payment_method_line_ids:
+            line.payment_account_id = self.env.company.account_journal_payment_debit_account_id
+        self.env["account.payment.register"].with_context(
+            active_model="account.move",
+            active_ids=inv.ids,
+        ).create(
+            {
+                "journal_id": bank_journal.id,
+                "payment_date": inv.invoice_date or inv.date,
+            }
+        ).action_create_payments()
+        self.assertEqual(inv.payment_state, "in_payment")
+        with self.assertRaises(UserError):
+            order.action_create_retention_invoice()

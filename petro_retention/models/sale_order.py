@@ -310,13 +310,52 @@ class SaleOrder(models.Model):
     # -------------------------
     # Invoice hook & standalone retention invoice
     # -------------------------
-    def action_create_retention_invoice(self):
-        """Create a standalone customer invoice for the un-invoiced retention amount."""
+    def _check_can_create_retention_invoice(self):
+        """Validate that the SO is fully invoiced and all regular invoices are posted and paid."""
         self.ensure_one()
         if self.state != "sale":
             raise UserError(_("You can only create a retention invoice for a confirmed Sale Order."))
         if (self.retention_percent or 0.0) <= 0.0:
             raise UserError(_("Please set a Retention (%) greater than 0 before creating a retention invoice."))
+        if self.invoice_status != "invoiced":
+            raise UserError(
+                _("You cannot create a retention invoice until the Sale Order is fully invoiced.")
+            )
+
+        regular_invoices = self.invoice_ids.filtered(
+            lambda m: not m.is_retention_invoice
+            and m.state != "cancel"
+            and m.move_type in ("out_invoice", "out_refund")
+        )
+        posted_out_invoices = regular_invoices.filtered(
+            lambda m: m.state == "posted" and m.move_type == "out_invoice"
+        )
+        if not posted_out_invoices:
+            raise UserError(
+                _("You cannot create a retention invoice until at least one customer invoice is posted and paid.")
+            )
+
+        unposted_invoices = regular_invoices.filtered(lambda m: m.state != "posted")
+        if unposted_invoices:
+            raise UserError(
+                _(
+                    "All regular invoices must be posted before creating a retention invoice. Unposted: %s",
+                    ", ".join(unposted_invoices.mapped("name")),
+                )
+            )
+
+        unpaid_invoices = regular_invoices.filtered(lambda m: m.payment_state != "paid")
+        if unpaid_invoices:
+            raise UserError(
+                _(
+                    "All regular invoices must be paid before creating a retention invoice. Unpaid: %s",
+                    ", ".join(unpaid_invoices.mapped("name")),
+                )
+            )
+
+    def action_create_retention_invoice(self):
+        """Create a standalone customer invoice for the un-invoiced retention amount."""
+        self._check_can_create_retention_invoice()
 
         currency = self.currency_id or self.company_id.currency_id
         to_invoice = currency.round(self.retention_to_invoice or 0.0)
