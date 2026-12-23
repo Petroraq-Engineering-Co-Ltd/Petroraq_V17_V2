@@ -19,6 +19,16 @@
                                 <field name="retention_product_id"/>
                             </div>
                         </div>
+                        <div class="col-12 col-lg-6 o_setting_box">
+                            <div class="o_setting_left_pane"/>
+                            <div class="o_setting_right_pane">
+                                <label for="retention_untaxed_tax_id"/>
+                                <div class="text-muted">
+                                    0% sale tax applied to untaxed retention lines.
+                                </div>
+                                <field name="retention_untaxed_tax_id"/>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </xpath>

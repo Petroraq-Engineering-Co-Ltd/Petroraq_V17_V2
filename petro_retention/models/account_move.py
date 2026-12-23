@@ -1,4 +1,5 @@
-from odoo import api, fields, models
+from odoo import api, fields, models, _
+from odoo.exceptions import UserError
 
 
 class AccountMove(models.Model):
@@ -119,7 +120,7 @@ class AccountMove(models.Model):
                 order_lines = valid_lines.filtered(lambda l: so in l.sale_line_ids.order_id)
                 untaxed_base = currency.round(sum(order_lines.mapped("price_subtotal")) or 0.0)
                 total_base = currency.round(sum(order_lines.mapped("price_total")) or 0.0)
-                base = untaxed_base if so.retention_base == "taxed" else total_base
+                base = untaxed_base if so.retention_base == "untaxed" else total_base
                 if base <= 0.0:
                     continue
 
@@ -145,7 +146,7 @@ class AccountMove(models.Model):
                 target = min(remaining, currency.round(base * (so.retention_percent / 100.0)))
                 if not currency.is_zero(target):
                     retention_total += target
-                    if so.retention_base == "taxed" or currency.is_zero(total_base - untaxed_base) or total_base <= 0.0:
+                    if so.retention_base == "untaxed" or currency.is_zero(total_base - untaxed_base) or total_base <= 0.0:
                         target_untaxed = target
                         target_tax = 0.0
                     else:
@@ -175,12 +176,41 @@ class AccountMove(models.Model):
                 currency.round((base_due or 0.0) - retention),
             )
 
+    def unlink(self):
+        return super(AccountMove, self.with_context(allow_retention_line_unlink=True)).unlink()
+
 
 class AccountMoveLine(models.Model):
     _inherit = "account.move.line"
+
+    _RETENTION_READONLY_FIELDS = {
+        "product_id",
+        "name",
+        "account_id",
+        "analytic_distribution",
+        "quantity",
+        "product_uom_id",
+        "price_unit",
+        "discount",
+        "tax_ids",
+    }
 
     is_retention_line = fields.Boolean(
         string="Is Retention Deduction Line",
         default=False,
         copy=False,
     )
+
+    def write(self, vals):
+        if (
+            not self.env.context.get("allow_retention_line_write")
+            and self._RETENTION_READONLY_FIELDS.intersection(vals.keys())
+            and self.filtered("is_retention_line")
+        ):
+            raise UserError(_("Retention deduction lines are read-only and cannot be modified."))
+        return super().write(vals)
+
+    def unlink(self):
+        if not self.env.context.get("allow_retention_line_unlink") and self.filtered("is_retention_line"):
+            raise UserError(_("Retention deduction lines are read-only and cannot be deleted."))
+        return super().unlink()

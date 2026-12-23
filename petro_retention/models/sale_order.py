@@ -14,7 +14,7 @@ class SaleOrder(models.Model):
         default="untaxed",
         required=True,
         copy=False,
-        help="Choose whether retention is calculated with tax ('Untaxed Amount') or without tax ('Taxed Amount').",
+        help="Choose whether retention is calculated without tax ('Untaxed Amount') or with tax ('Taxed Amount').",
     )
 
     retention_percent = fields.Float(
@@ -90,7 +90,7 @@ class SaleOrder(models.Model):
         """Return the order base amount (untaxed or taxed total) for retention."""
         self.ensure_one()
         currency = self.currency_id or self.company_id.currency_id
-        if self.retention_base == "taxed":
+        if self.retention_base == "untaxed":
             return currency.round(self.amount_untaxed or 0.0)
         return currency.round(self.amount_total or 0.0)
 
@@ -170,6 +170,42 @@ class SaleOrder(models.Model):
             )
         return product
 
+    def _get_retention_untaxed_tax(self):
+        """Return the configured 0% sale tax for untaxed retention lines, or an active company fallback."""
+        self.ensure_one()
+        tax_model = self.env["account.tax"]
+        param_val = self.env["ir.config_parameter"].sudo().get_param(
+            "petro_retention.retention_untaxed_tax_id"
+        )
+        tax = tax_model
+        if param_val:
+            try:
+                candidate = tax_model.browse(int(param_val)).exists()
+                if (
+                    candidate
+                    and candidate.active
+                    and candidate.type_tax_use == "sale"
+                    and candidate.amount == 0.0
+                    and candidate.company_id == self.company_id
+                ):
+                    tax = candidate
+            except (TypeError, ValueError):
+                tax = tax_model
+        if not tax:
+            domain = [
+                ("company_id", "=", self.company_id.id),
+                ("type_tax_use", "=", "sale"),
+                ("amount", "=", 0.0),
+                ("active", "=", True),
+            ]
+            candidates = tax_model.search(domain, order="id asc")
+            if candidates and "l10n_sa_exemption_reason_code" in tax_model._fields:
+                sa_tax = candidates.filtered("l10n_sa_exemption_reason_code")[:1]
+                tax = sa_tax or candidates[:1]
+            else:
+                tax = candidates[:1]
+        return tax
+
     def _prepare_retention_line_vals(
         self,
         retention_product,
@@ -187,14 +223,15 @@ class SaleOrder(models.Model):
             return []
 
         line_name = name or _("Retention (%g%%) - %s", self.retention_percent, self.name)
-        if self.retention_base == "taxed":
+        if self.retention_base == "untaxed":
+            untaxed_tax = self._get_retention_untaxed_tax()
             return [
                 {
                     "product_id": retention_product.id,
                     "name": line_name,
                     "quantity": quantity_sign * 1.0,
                     "price_unit": target_amount,
-                    "tax_ids": [Command.clear()],
+                    "tax_ids": [Command.set(untaxed_tax.ids)] if untaxed_tax else [Command.clear()],
                     "is_retention_line": is_retention_line,
                 }
             ]
@@ -310,13 +347,52 @@ class SaleOrder(models.Model):
     # -------------------------
     # Invoice hook & standalone retention invoice
     # -------------------------
-    def action_create_retention_invoice(self):
-        """Create a standalone customer invoice for the un-invoiced retention amount."""
+    def _check_can_create_retention_invoice(self):
+        """Validate that the SO is fully invoiced and all regular invoices are posted and paid."""
         self.ensure_one()
         if self.state != "sale":
             raise UserError(_("You can only create a retention invoice for a confirmed Sale Order."))
         if (self.retention_percent or 0.0) <= 0.0:
             raise UserError(_("Please set a Retention (%) greater than 0 before creating a retention invoice."))
+        if self.invoice_status != "invoiced":
+            raise UserError(
+                _("You cannot create a retention invoice until the Sale Order is fully invoiced.")
+            )
+
+        regular_invoices = self.invoice_ids.filtered(
+            lambda m: not m.is_retention_invoice
+            and m.state != "cancel"
+            and m.move_type in ("out_invoice", "out_refund")
+        )
+        posted_out_invoices = regular_invoices.filtered(
+            lambda m: m.state == "posted" and m.move_type == "out_invoice"
+        )
+        if not posted_out_invoices:
+            raise UserError(
+                _("You cannot create a retention invoice until at least one customer invoice is posted and paid.")
+            )
+
+        unposted_invoices = regular_invoices.filtered(lambda m: m.state != "posted")
+        if unposted_invoices:
+            raise UserError(
+                _(
+                    "All regular invoices must be posted before creating a retention invoice. Unposted: %s",
+                    ", ".join(unposted_invoices.mapped("name")),
+                )
+            )
+
+        unpaid_invoices = regular_invoices.filtered(lambda m: m.payment_state != "paid")
+        if unpaid_invoices:
+            raise UserError(
+                _(
+                    "All regular invoices must be paid before creating a retention invoice. Unpaid: %s",
+                    ", ".join(unpaid_invoices.mapped("name")),
+                )
+            )
+
+    def action_create_retention_invoice(self):
+        """Create a standalone customer invoice for the un-invoiced retention amount."""
+        self._check_can_create_retention_invoice()
 
         currency = self.currency_id or self.company_id.currency_id
         to_invoice = currency.round(self.retention_to_invoice or 0.0)
@@ -397,7 +473,7 @@ class SaleOrder(models.Model):
                 order_lines = invoice_lines.filtered(
                     lambda l: order in l.sale_line_ids.order_id
                 )
-                amount_field = "price_subtotal" if order.retention_base == "taxed" else "price_total"
+                amount_field = "price_subtotal" if order.retention_base == "untaxed" else "price_total"
                 invoice_base = currency.round(sum(order_lines.mapped(amount_field)) or 0.0)
                 if invoice_base <= 0:
                     continue
