@@ -361,9 +361,9 @@
                                 <td width="23%" style="text-align:center;border:1px solid #000000">
                                     <span t-esc="report_values['before_deduction']" t-options="{&quot;widget&quot;: &quot;monetary&quot;, &quot;display_currency&quot;: o.currency_id}"/>
                                 </td>
-                                <td width="42%" style="text-align:right;border:1px solid #000000">
-                                                                الإجمالي (باستثناء ضريبة القيمة المضافة)
-                                                            </td>
+                                <td width="42%" dir="rtl" style="text-align:right;direction:rtl;unicode-bidi:embed;border:1px solid #000000">
+                                    الإجمالي (باستثناء ضريبة القيمة المضافة)
+                                </td>
                             </tr>
                             <tr t-if="is_dp_deduct">
                                 <td width="35%" style="border:1px solid #000000;">
@@ -400,7 +400,7 @@
                                     <span t-esc="o.amount_untaxed" t-options="{&quot;widget&quot;: &quot;monetary&quot;, &quot;display_currency&quot;: o.currency_id}"/>
                                 </td>
                                 <td width="42%" style="text-align:right;border:1px solid #000000">
-                                                                الإجمالي
+                                                                الإجمالي الخاضع للضريبة
                                                             </td>
                             </tr>
                             <tr>
