@@ -357,7 +357,7 @@
             <t t-if="!state.lines.length">
                 <div class="col-12 text-muted p-3">No data found.</div>
             </t>
-            <t t-foreach="state.lines" t-as="line" t-key="line.leave_type">
+            <t t-foreach="state.lines" t-as="line" t-key="line.leave_type_id ? 'type_' + line.leave_type_id : 'summary_' + line_index">
                 <div class="col-12 col-sm-6 col-lg-3 de-summary-strip-col">
                     <div class="de-summary-strip-tile h-100 text-center py-3 px-2 de-clickable-tile"
                          t-on-click="() => this.openLeaveRequests(line)">

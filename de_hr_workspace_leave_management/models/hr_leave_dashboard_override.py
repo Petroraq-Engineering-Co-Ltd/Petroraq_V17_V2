@@ -976,7 +976,11 @@ class HrLeaveDashboardOverride(models.Model):
         employee = self.env['hr.employee'].browse(employee_id) if employee_id else self.env.user.employee_id
         if not employee:
             return {'employee_id': False, 'employee_name': '', 'lines': []}
-        leave_types = self.env['hr.leave.type'].sudo().search([('active', '=', True)])
+        leave_type_domain = [
+            ('active', '=', True),
+            ('company_id', 'in', [False, employee.company_id.id]),
+        ]
+        leave_types = self.env['hr.leave.type'].sudo().search(leave_type_domain)
         start, end, employee_start = self._sanitize_summary_date_range(
             employee,
             duration=duration,
