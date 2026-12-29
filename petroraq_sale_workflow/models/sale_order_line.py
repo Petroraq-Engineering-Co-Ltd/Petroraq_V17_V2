@@ -302,8 +302,8 @@ class SaleOrderLine(models.Model):
                 target_amount = amount_map.get(self.order_id.id)
 
                 if target_amount:
-                    vals["quantity"] = -1.0
-                    vals["price_unit"] = target_amount
+                    vals["quantity"] = 1.0
+                    vals["price_unit"] = -target_amount
                     vals["discount"] = 0.0
 
                     # Create deduction as a regular invoice line (same as manual add):

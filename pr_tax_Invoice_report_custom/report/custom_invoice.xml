@@ -27,6 +27,38 @@
         <field name="paperformat_id" ref="pr_tax_Invoice_report_custom.paperformat_petroraq_invoice_report_sheet"/>
         <field name="groups_id" eval="[(4, ref('account.group_account_invoice')),  (4, ref('account.group_account_readonly'))]"/>
     </record>
+    <template id="pr_tax_Invoice_report_custom.custom_invoice_line_row">
+        <tr>
+            <td class="text-center align-middle">
+                <span t-out="line_number"/>
+            </td>
+            <td class="description align-middle">
+                <span t-field="l.name"/>
+            </td>
+            <td class="text-end align-middle">
+                <t t-set="qty_parts" t-value="('{:,.8f}'.format(l.quantity or 0.0)).split('.')"/>
+                <span t-out="'%s.%s%s' % (qty_parts[0], qty_parts[1][:2], qty_parts[1][2:].rstrip('0'))"/>
+            </td>
+            <td class="text-center align-middle">
+                <span t-field="l.product_uom_id.name"/>
+            </td>
+            <td class="text-end align-middle">
+                <span t-esc="l.price_unit" t-options='{"widget": "monetary", "display_currency": l.currency_id}'/>
+            </td>
+            <td t-if="has_discount" class="text-end align-middle">
+                <span t-out="l.discount" t-options="{'widget':'float', 'precision':2}"/>
+            </td>
+            <td class="text-end align-middle">
+                <span t-field="l.price_subtotal"/>
+            </td>
+            <td class="text-end align-middle">
+                <span t-out="l.price_total - l.price_subtotal" t-options="{'widget':'monetary', 'display_currency':o.currency_id}"/>
+            </td>
+            <td class="text-end align-middle">
+                <span t-field="l.price_total"/>
+            </td>
+        </tr>
+    </template>
     <template id="pr_tax_Invoice_report_custom.petroraq_invoice_report_temp_id">
         <t t-call="web.html_container">
             <t t-foreach="docs" t-as="o">
@@ -274,55 +306,50 @@
                         <table class="o_pr_invoice_lines" style="width:100%;">
                             <thead>
                                 <tr>
-                                    <th style="width:7%" class="text-center align-middle">الرقم التسلسلي<br/># SL</th>
+                                    <th style="width:7%" class="text-center align-middle">الرقم التسلسلي<br/>Sr. No.</th>
                                     <th style="width:30%" class="text-center align-middle">البند أو الوصف<br/>Description</th>
                                     <th style="width:8%" class="text-center align-middle">الكمية<br/>Qty</th>
                                     <th style="width:7%" class="text-center align-middle">الوحدة<br/>Unit</th>
-                                    <th style="width:13%" class="text-center align-middle">سعر الوحدة<br/>UNIT PRICE</th>
+                                    <th style="width:13%" class="text-center align-middle">سعر الوحدة<br/>Unit Price</th>
                                     <th style="width:7%" t-if="has_discount" class="text-center align-middle">الخصم<br/>Discount %</th>
-                                    <th style="width:11%" class="text-center align-middle">المبلغ القابل للضريبة<br/>TAXABLE AMOUNT</th>
-                                    <th style="width:11%" class="text-center align-middle">معدل الضريبة<br/>TAX AMOUNT (15%)</th>
-                                    <th style="width:13%" class="text-center align-middle">المبلغ الإجمالي<br/>TOTAL AMOUNT</th>
+                                    <th style="width:11%" class="text-center align-middle">المبلغ القابل للضريبة<br/>Taxable Amount</th>
+                                    <th style="width:11%" class="text-center align-middle">معدل الضريبة<br/>Tax Amount (15%)</th>
+                                    <th style="width:13%" class="text-center align-middle">المبلغ الإجمالي<br/>Total Amount</th>
                                 </tr>
                             </thead>
                             <tbody>
+                                <t t-set="product_lines" t-value="o.invoice_line_ids.filtered(lambda l: l.display_type not in ('line_section', 'line_note'))"/>
+                                <t t-set="deduction_lines" t-value="product_lines.filtered(lambda l: l.is_retention_line or (l.price_subtotal or 0.0) &lt; 0.0 or (l.price_total or 0.0) &lt; 0.0)"/>
+                                <t t-set="regular_lines" t-value="product_lines.filtered(lambda l: l.id not in deduction_lines.ids)"/>
                                 <t t-set="line_number" t-value="0"/>
-                                <t t-foreach="o.invoice_line_ids" t-as="l">
-<!--                                    <tr t-if="l.display_type in ('line_section', 'line_note')" t-att-class="'section-row' if l.display_type == 'line_section' else 'note-row'">-->
-<!--                                        <td t-att-colspan="9 if has_discount else 8">-->
-<!--                                            <span t-field="l.name"/>-->
-<!--                                        </td>-->
-<!--                                    </tr>-->
-                                    <tr t-if="l.display_type not in ('line_section', 'line_note')">
-                                        <t t-set="line_number" t-value="line_number + 1"/>
-                                        <td class="text-center align-middle">
-                                            <span t-out="line_number"/>
-                                        </td>
-                                        <td class="description align-middle">
-                                            <span t-field="l.name"/>
+                                <t t-foreach="regular_lines" t-as="l">
+                                    <t t-set="line_number" t-value="line_number + 1"/>
+                                    <t t-call="pr_tax_Invoice_report_custom.custom_invoice_line_row"/>
+                                </t>
+                                <t t-if="deduction_lines">
+                                    <t t-set="reg_subtotal" t-value="sum(regular_lines.mapped('price_subtotal'))"/>
+                                    <t t-set="reg_total" t-value="sum(regular_lines.mapped('price_total'))"/>
+                                    <t t-set="reg_tax" t-value="reg_total - reg_subtotal"/>
+                                    <tr style="font-weight:bold;background:#f8f9fa;">
+                                        <td t-att-colspan="6 if has_discount else 5" style="text-align:left;" class="align-middle">Subtotal</td>
+                                        <td class="text-end align-middle">
+                                            <span t-out="reg_subtotal" t-options="{'widget': 'monetary', 'display_currency': o.currency_id}"/>
                                         </td>
                                         <td class="text-end align-middle">
-                                            <span t-field="l.quantity"/>
-                                        </td>
-                                        <td class="text-center align-middle">
-                                            <span t-field="l.product_uom_id.name"/>
+                                            <span t-out="reg_tax" t-options="{'widget': 'monetary', 'display_currency': o.currency_id}"/>
                                         </td>
                                         <td class="text-end align-middle">
-                                            <span t-esc="l.price_unit" t-options='{"widget": "monetary", "display_currency": l.currency_id}'/>
-                                        </td>
-                                        <td t-if="has_discount" class="text-end align-middle">
-                                            <span t-out="l.discount" t-options="{'widget':'float', 'precision':2}"/>
-                                        </td>
-                                        <td class="text-end align-middle">
-                                            <span t-field="l.price_subtotal"/>
-                                        </td>
-                                        <td class="text-end align-middle">
-                                            <span t-out="l.price_total - l.price_subtotal" t-options="{'widget':'monetary', 'display_currency':o.currency_id}"/>
-                                        </td>
-                                        <td class="text-end align-middle">
-                                            <span t-field="l.price_total"/>
+                                            <span t-out="reg_total" t-options="{'widget': 'monetary', 'display_currency': o.currency_id}"/>
                                         </td>
                                     </tr>
+                                    <tr class="section-row">
+                                        <td t-att-colspan="9 if has_discount else 8" style="font-weight:bold;text-align:left;">Deduction</td>
+                                    </tr>
+                                    <t t-set="line_number" t-value="0"/>
+                                    <t t-foreach="deduction_lines" t-as="l">
+                                        <t t-set="line_number" t-value="line_number + 1"/>
+                                        <t t-call="pr_tax_Invoice_report_custom.custom_invoice_line_row"/>
+                                    </t>
                                 </t>
                             </tbody>
                         </table>
@@ -334,9 +361,9 @@
                                 <td width="23%" style="text-align:center;border:1px solid #000000">
                                     <span t-esc="report_values['before_deduction']" t-options="{&quot;widget&quot;: &quot;monetary&quot;, &quot;display_currency&quot;: o.currency_id}"/>
                                 </td>
-                                <td width="42%" style="text-align:right;border:1px solid #000000">
-                                                                الإجمالي (باستثناء ضريبة القيمة المضافة)
-                                                            </td>
+                                <td width="42%" dir="rtl" style="text-align:right;direction:rtl;unicode-bidi:embed;border:1px solid #000000">
+                                    الإجمالي (باستثناء ضريبة القيمة المضافة)
+                                </td>
                             </tr>
                             <tr t-if="is_dp_deduct">
                                 <td width="35%" style="border:1px solid #000000;">
@@ -373,11 +400,11 @@
                                     <span t-esc="o.amount_untaxed" t-options="{&quot;widget&quot;: &quot;monetary&quot;, &quot;display_currency&quot;: o.currency_id}"/>
                                 </td>
                                 <td width="42%" style="text-align:right;border:1px solid #000000">
-                                                                الإجمالي
+                                                                الإجمالي الخاضع للضريبة
                                                             </td>
                             </tr>
                             <tr>
-                                <td width="35%" style="border:1px solid #000000;">Tax / VAT</td>
+                                <td width="35%" style="border:1px solid #000000;">VAT</td>
                                 <td width="23%" style="text-align:center;border:1px solid #000000">
                                     <span t-esc="o.amount_tax" t-options="{&quot;widget&quot;: &quot;monetary&quot;, &quot;display_currency&quot;: o.currency_id}"/>
                                 </td>
@@ -387,56 +414,6 @@
                                 <td width="35%" style="border:1px solid #000000;"><t t-out="'Credit Total' if report_values['is_refund'] else 'Invoice Total'"/></td>
                                 <td width="23%" style="text-align:center;border:1px solid #000000">
                                     <span t-esc="o.amount_total" t-options="{&quot;widget&quot;: &quot;monetary&quot;, &quot;display_currency&quot;: o.currency_id}"/>
-                                </td>
-                                <td width="42%" style="text-align:right;border:1px solid #000000">
-                                                                إجمالي المبلغ المستحق
-                                                            </td>
-                            </tr>
-                            <t t-set="fixed_payable" t-value="o.amount_total - (o.retention_deduct_amount or 0.0)"/>
-                            <t t-set="has_retention_tax" t-value="not o.currency_id.is_zero(o.retention_tax_amount or 0.0)"/>
-                            <t t-set="retention_display_amount" t-value="o.retention_untaxed_amount if has_retention_tax else o.retention_deduct_amount"/>
-                            <tr t-if="not o.currency_id.is_zero(o.retention_deduct_amount or 0.0)">
-                                <td width="35%" style="border:1px solid #000000;">
-                                                                Retention
-                                                                <span t-if="o.retention_percent">
-                                                                    (
-                                                                    <t t-esc="('%g' % (o.retention_percent or 0.0))"/>%
-                                                                    )
-                                                                </span>
-                                </td>
-                                <td width="23%" style="text-align:center;border:1px solid #000000">
-                                    <span>
-                                                                    -
-                                                                    <t t-esc="abs(retention_display_amount)" t-options="{&quot;widget&quot;: &quot;monetary&quot;, &quot;display_currency&quot;: o.currency_id}"/>
-                                    </span>
-                                </td>
-                                <td width="42%" style="text-align:right;border:1px solid #000000">
-                                    <span t-if="o.retention_percent">
-                                        <span dir="ltr">
-                                                                        (
-                                                                        <t t-esc="('%g' % (o.retention_percent or 0.0))             .translate(str.maketrans('0123456789','٠١٢٣٤٥٦٧٨٩'))"/>
-                                                                        ٪
-                                                                        )
-                                                                    </span>
-                                    </span>
-                                                                خصم الاستبقاء
-
-                                                            </td>
-                            </tr>
-                            <tr t-if="not o.currency_id.is_zero(o.retention_deduct_amount or 0.0) and has_retention_tax">
-                                <td width="35%" style="border:1px solid #000000;">Retention VAT</td>
-                                <td width="23%" style="text-align:center;border:1px solid #000000">
-                                    <span>
-                                        -
-                                        <t t-esc="abs(o.retention_tax_amount)" t-options="{&quot;widget&quot;: &quot;monetary&quot;, &quot;display_currency&quot;: o.currency_id}"/>
-                                    </span>
-                                </td>
-                                <td width="42%" style="text-align:right;border:1px solid #000000">ضريبة خصم الاستبقاء</td>
-                            </tr>
-                            <tr t-if="not o.currency_id.is_zero(o.retention_deduct_amount or 0.0)">
-                                <td width="35%" style="border:1px solid #000000;">Payable after retention</td>
-                                <td width="23%" style="text-align:center;border:1px solid #000000">
-                                    <span t-esc="fixed_payable" t-options="{&quot;widget&quot;: &quot;monetary&quot;, &quot;display_currency&quot;: o.currency_id}"/>
                                 </td>
                                 <td width="42%" style="text-align:right;border:1px solid #000000">
                                                                 إجمالي المبلغ المستحق
@@ -460,13 +437,6 @@
                                     <span t-esc="o.amount_residual" t-options="{&quot;widget&quot;: &quot;monetary&quot;, &quot;display_currency&quot;: o.currency_id}"/>
                                 </td>
                                 <td width="42%" style="text-align:right;border:1px solid #000000">المبلغ المتبقي المستحق</td>
-                            </tr>
-                            <tr t-if="has_payment and not o.currency_id.is_zero(o.retention_deduct_amount or 0.0)">
-                                <td width="35%" style="border:1px solid #000000;">Amount Due (Excl. Retention)</td>
-                                <td width="23%" style="text-align:center;border:1px solid #000000">
-                                    <span t-esc="o.amount_due_after_retention" t-options="{&quot;widget&quot;: &quot;monetary&quot;, &quot;display_currency&quot;: o.currency_id}"/>
-                                </td>
-                                <td width="42%" style="text-align:right;border:1px solid #000000">المبلغ المتبقي (بعد خصم الاستبقاء)</td>
                             </tr>
                         </table>
                         <t t-set="words_amount" t-value="o.amount_residual or 0.0"/>

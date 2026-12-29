@@ -5,32 +5,41 @@
         <field name="model">account.move</field>
         <field name="inherit_id" ref="account.view_move_form"/>
         <field name="arch" type="xml">
-            <xpath expr="//field[@name='amount_total']" position="after">
-                <field name="retention_deduct_amount" readonly="1"
-                       invisible="retention_deduct_amount == 0.0"/>
-                <field name="retention_tax_amount" readonly="1"
-                       invisible="retention_tax_amount == 0.0"/>
-            </xpath>
-            <xpath expr="//group[hasclass('oe_subtotal_footer')]/field[@name='amount_residual']" position="after">
-                <field name="amount_due_after_retention"
-                       class="oe_subtotal_footer_separator"
+            <xpath expr="//field[@name='partner_id']" position="after">
+                <field name="is_retention_invoice" invisible="1"/>
+                <field name="retention_sale_order_id"
                        readonly="1"
-                       invisible="retention_deduct_amount == 0.0"/>
+                       invisible="not is_retention_invoice"/>
             </xpath>
-        </field>
-    </record>
-
-    <record id="view_invoice_tree_petro_retention" model="ir.ui.view">
-        <field name="name">account.invoice.tree.petro.retention</field>
-        <field name="model">account.move</field>
-        <field name="inherit_id" ref="account.view_invoice_tree"/>
-        <field name="arch" type="xml">
-            <xpath expr="//field[@name='amount_residual_signed']" position="after">
-                <field name="amount_due_after_retention"
-                       string="Amount Due (Excl. Retention)"
-                       sum="Amount Due (Excl. Retention)"
-                       optional="show"
-                       column_invisible="context.get('default_move_type') not in ('out_invoice', False)"/>
+            <xpath expr="//field[@name='invoice_line_ids']/tree" position="inside">
+                <field name="is_retention_line" column_invisible="True"/>
+            </xpath>
+            <xpath expr="//field[@name='invoice_line_ids']/tree/field[@name='product_id']" position="attributes">
+                <attribute name="readonly">is_retention_line</attribute>
+            </xpath>
+            <xpath expr="//field[@name='invoice_line_ids']/tree/field[@name='name']" position="attributes">
+                <attribute name="readonly">is_retention_line</attribute>
+            </xpath>
+            <xpath expr="//field[@name='invoice_line_ids']/tree/field[@name='account_id']" position="attributes">
+                <attribute name="readonly">is_retention_line</attribute>
+            </xpath>
+            <xpath expr="//field[@name='invoice_line_ids']/tree/field[@name='analytic_distribution']" position="attributes">
+                <attribute name="readonly">is_retention_line</attribute>
+            </xpath>
+            <xpath expr="//field[@name='invoice_line_ids']/tree/field[@name='quantity']" position="attributes">
+                <attribute name="readonly">is_retention_line</attribute>
+            </xpath>
+            <xpath expr="//field[@name='invoice_line_ids']/tree/field[@name='product_uom_id' and not(@column_invisible)]" position="attributes">
+                <attribute name="readonly">is_retention_line</attribute>
+            </xpath>
+            <xpath expr="//field[@name='invoice_line_ids']/tree/field[@name='price_unit']" position="attributes">
+                <attribute name="readonly">is_retention_line</attribute>
+            </xpath>
+            <xpath expr="//field[@name='invoice_line_ids']/tree/field[@name='discount']" position="attributes">
+                <attribute name="readonly">is_retention_line</attribute>
+            </xpath>
+            <xpath expr="//field[@name='invoice_line_ids']/tree/field[@name='tax_ids']" position="attributes">
+                <attribute name="readonly">is_retention_line</attribute>
             </xpath>
         </field>
     </record>

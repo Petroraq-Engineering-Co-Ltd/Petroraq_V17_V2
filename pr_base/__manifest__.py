@@ -20,7 +20,7 @@
     'version': '17.0.0.0.6',
 
     # any module necessary for this one to work correctly
-    'depends': ['base', 'contacts', 'product', 'l10n_sa_edi','hr'],
+    'depends': ['base', 'contacts', 'product', 'l10n_sa_edi', 'hr', 'web_enterprise'],
 
     # always loaded
     'data': [
@@ -37,5 +37,9 @@
     ],
     # only loaded in demonstration mode
     'demo': [],
-    'assets': {}
+    'assets': {
+        'web.assets_backend': [
+            'pr_base/static/src/js/home_menu_alphabetical.js',
+        ],
+    },
 }
