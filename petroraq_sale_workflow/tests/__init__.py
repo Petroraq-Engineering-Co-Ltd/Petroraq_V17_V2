@@ -8,3 +8,4 @@ from . import test_work_order_boq_estimation_limit
 from . import test_delivery_amounts
 from . import test_delivery_descriptions
 from . import test_partial_delivery_requisition
+from . import test_milestone_delivery_slip

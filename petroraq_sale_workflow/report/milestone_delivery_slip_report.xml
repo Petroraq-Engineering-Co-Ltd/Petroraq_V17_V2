@@ -1,0 +1,246 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+
+    <record id="action_report_milestone_delivery_slip" model="ir.actions.report">
+        <field name="name">Milestone Delivery Note</field>
+        <field name="model">project.milestone.delivery.wizard</field>
+        <field name="report_type">qweb-pdf</field>
+        <field name="report_name">petroraq_sale_workflow.report_milestone_delivery_slip</field>
+        <field name="report_file">petroraq_sale_workflow.report_milestone_delivery_slip</field>
+        <field name="paperformat_id" ref="petroraq_sale_workflow.paperformat_petroraq_delivery_note"/>
+        <field name="print_report_name">'Milestone Delivery Note - %s' % (object.sale_order_id.name or object.line_ids[:1].milestone_id.name or 'Draft')</field>
+    </record>
+
+    <template id="report_milestone_delivery_document">
+        <t t-call="web.html_container">
+            <t t-call="petroraq_sale_workflow.petroraq_delivery_note_bridge_layout">
+                <div class="page o_petroraq_delivery_note"
+                     t-att-style="'font-family:&quot;DroidArabicNaskh&quot;, sans-serif; position:relative; min-height:%smm; padding:0 10mm 42mm 10mm !important;' % (272 * max(1, (len(o.line_ids) + 35) // 28))">
+                    <style>
+                        .o_petroraq_delivery_note {
+                        color: #000;
+                        font-size: 14px;
+                        }
+                        .o_petroraq_delivery_note .o_delivery_title {
+                        margin: 0 0 14px 0;
+                        text-align: center;
+                        font-size: 24px;
+                        font-weight: 700;
+                        }
+                        .o_petroraq_delivery_note .o_delivery_info_table {
+                        width: 100%;
+                        margin: 0 0 14px 0;
+                        border: 1px solid #000;
+                        border-collapse: collapse;
+                        font-size: 13px;
+                        }
+                        .o_petroraq_delivery_note .o_delivery_info_table td {
+                        padding: 5px 8px;
+                        border: 1px solid #000;
+                        vertical-align: middle;
+                        }
+                        .o_petroraq_delivery_note .o_delivery_info_table .o_label {
+                        width: 18%;
+                        background-color: #dbdbd9;
+                        font-weight: 700;
+                        }
+                        .o_petroraq_delivery_note table.table:not(.o_delivery_signoff) {
+                        width: 100%;
+                        border: 1px solid #000 !important;
+                        border-collapse: collapse !important;
+                        table-layout: fixed !important;
+                        font-size: 13px !important;
+                        }
+                        .o_petroraq_delivery_note table.table:not(.o_delivery_signoff) th,
+                        .o_petroraq_delivery_note table.table:not(.o_delivery_signoff) td {
+                        border: 1px solid #000 !important;
+                        padding: 5px 6px !important;
+                        vertical-align: top !important;
+                        }
+                        .o_petroraq_delivery_note table.table:not(.o_delivery_signoff) thead th {
+                        background-color: #dbdbd9 !important;
+                        text-align: center !important;
+                        font-weight: 700 !important;
+                        }
+                        .o_petroraq_delivery_note table.table:not(.o_delivery_signoff) td:nth-child(3) span {
+                        white-space: pre-line !important;
+                        }
+                        .o_petroraq_delivery_note .o_delivery_bottom_block {
+                        position: absolute;
+                        right: 10mm;
+                        bottom: 1mm;
+                        left: 10mm;
+                        margin: 0;
+                        font-family: 'DroidArabicNaskh', sans-serif;
+                        color: #000;
+                        page-break-inside: avoid;
+                        }
+                        .o_petroraq_delivery_note .o_delivery_signoff {
+                        width: 100%;
+                        margin: 9mm 0 0 0;
+                        border: 0 !important;
+                        border-collapse: separate;
+                        border-spacing: 14px 0;
+                        font-size: 10px;
+                        }
+                        .o_petroraq_delivery_note .o_delivery_signoff td {
+                        width: 25%;
+                        padding: 0;
+                        border: 0 !important;
+                        }
+                        .o_petroraq_delivery_note .o_delivery_signoff .o_sign_label {
+                        margin-top: 6px;
+                        font-weight: 700;
+                        text-align: center;
+                        }
+                        .o_petroraq_delivery_note .o_delivery_signoff .o_sign_line {
+                        border-bottom: 1px solid #000;
+                        height: 18px;
+                        }
+                        .o_petroraq_delivery_note .o_delivery_received_note {
+                        margin: 0;
+                        border: 1px solid #b3a11a;
+                        background: #f1f1f1;
+                        color: #000;
+                        padding: 4px 6px;
+                        font-size: 11px;
+                        font-style: italic;
+                        line-height: 1.25;
+                        }
+                        .o_petroraq_delivery_note .o_delivery_received_note .o_note_ar {
+                        direction: rtl;
+                        text-align: right;
+                        font-style: normal;
+                        font-weight: 700;
+                        }
+                    </style>
+
+                    <h2 class="o_delivery_title">
+                        Milestone Delivery Note #
+                        <span t-esc="o.sale_order_id.name if o.sale_order_id else (o.line_ids[:1].milestone_id.name or '')"/>
+                    </h2>
+
+                    <table class="o_delivery_info_table">
+                        <tr t-if="o.partner_id">
+                            <td class="o_label">Customer</td>
+                            <td colspan="3">
+                                <span t-esc="o.partner_id.name or ''"/>
+                            </td>
+                        </tr>
+                        <tr t-if="o.partner_shipping_id">
+                            <td class="o_label">Ship To</td>
+                            <td colspan="3">
+                                <div t-field="o.partner_shipping_id"
+                                     t-options='{"widget": "contact", "fields": ["address", "phone"], "no_marker": True, "phone_icons": False}'/>
+                            </td>
+                        </tr>
+                        <tr t-if="o.contact_person_name or o.contact_person_phone">
+                            <td class="o_label">Contact Person</td>
+                            <td>
+                                <span t-esc="o.contact_person_name or ''"/>
+                            </td>
+                            <td class="o_label">Contact</td>
+                            <td>
+                                <span t-esc="o.contact_person_phone or ''"/>
+                            </td>
+                        </tr>
+                        <tr t-if="o.po_number or o.po_date">
+                            <td class="o_label">PO Number</td>
+                            <td>
+                                <span t-esc="o.po_number or ''"/>
+                            </td>
+                            <td class="o_label">PO Date</td>
+                            <td>
+                                <span t-if="o.po_date" t-field="o.po_date"/>
+                            </td>
+                        </tr>
+                        <tr>
+                            <td class="o_label">Sales Order NO.</td>
+                            <td>
+                                <span t-if="o.sale_order_id" t-field="o.sale_order_id.name"/>
+                            </td>
+                            <td class="o_label">Date</td>
+                            <td>
+                                <span t-if="o.report_date" t-field="o.report_date"/>
+                            </td>
+                        </tr>
+                    </table>
+
+                    <table class="table table-sm o_delivery_products_table" t-if="o.line_ids">
+                        <colgroup>
+                            <col style="width:6%;"/>
+                            <col style="width:14%;"/>
+                            <col style="width:54%;"/>
+                            <col style="width:10%;"/>
+                            <col style="width:16%;"/>
+                        </colgroup>
+                        <thead>
+                            <tr>
+                                <th class="text-center"><strong>S/N</strong></th>
+                                <th class="text-center"><strong>Product Code</strong></th>
+                                <th><strong>Description</strong></th>
+                                <th class="text-center"><strong>UoM</strong></th>
+                                <th class="text-center"><strong>Completed Work (%)</strong></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <t t-set="sr_no" t-value="0"/>
+                            <tr t-foreach="o.line_ids" t-as="line">
+                                <t t-set="sr_no" t-value="sr_no + 1"/>
+                                <td class="text-center">
+                                    <span t-esc="sr_no"/>
+                                </td>
+                                <td class="text-center">
+                                    <span t-esc="line.product_code or ''"/>
+                                </td>
+                                <td>
+                                    <span style="white-space:pre-line;" t-esc="line.description or ''"/>
+                                </td>
+                                <td class="text-center">
+                                    <span t-esc="line.uom_name or ''"/>
+                                </td>
+                                <td class="text-center">
+                                    <span t-esc="('%g' % (line.quantity_percentage or 0.0)) + '%'"/>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+
+                    <div class="o_delivery_bottom_block">
+                        <div class="o_delivery_received_note">
+                            <div class="o_note_ar">جميع البنود والكميات المذكورة أعلاه تم استلامها بحالة جيدة</div>
+                            <div>The above mentioned items and quantities have been verified and received in good condition.</div>
+                        </div>
+                        <table class="table table-borderless o_delivery_signoff">
+                            <tr>
+                                <td>
+                                    <div class="o_sign_line"></div>
+                                    <div class="o_sign_label">Received By</div>
+                                </td>
+                                <td>
+                                    <div class="o_sign_line"></div>
+                                    <div class="o_sign_label">Signature</div>
+                                </td>
+                                <td>
+                                    <div class="o_sign_line"></div>
+                                    <div class="o_sign_label">Stamp</div>
+                                </td>
+                                <td>
+                                    <div class="o_sign_line"></div>
+                                    <div class="o_sign_label">Date</div>
+                                </td>
+                            </tr>
+                        </table>
+                    </div>
+                </div>
+            </t>
+        </t>
+    </template>
+
+    <template id="report_milestone_delivery_slip">
+        <t t-foreach="docs" t-as="o">
+            <t t-call="petroraq_sale_workflow.report_milestone_delivery_document"/>
+        </t>
+    </template>
+
+</odoo>

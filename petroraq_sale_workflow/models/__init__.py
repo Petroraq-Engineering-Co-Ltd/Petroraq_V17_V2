@@ -10,3 +10,4 @@ from . import estimation
 from . import account_move_line
 from . import ir_attachment
 from . import settlement_report
+from . import milestone_delivery_wizard

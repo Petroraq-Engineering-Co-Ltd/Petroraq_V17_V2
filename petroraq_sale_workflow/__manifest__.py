@@ -42,6 +42,8 @@
         "views/canceled_sale_orders.xml",
         "views/report_saleorder_petroraq_costing.xml",
         "views/stock_delivery_note_innherit.xml",
+        "views/milestone_delivery_slip_views.xml",
+        "report/milestone_delivery_slip_report.xml",
         "views/stock_backorder_confirmation_views.xml",
         "data/mail_template.xml",
         # "data/default_template.xml",
