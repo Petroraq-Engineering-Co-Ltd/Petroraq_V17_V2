@@ -13,7 +13,7 @@ class ProjectMilestone(models.Model):
             raise UserError(_("Please select at least one milestone to print."))
         return {
             "type": "ir.actions.act_window",
-            "name": _("Print Milestone Delivery Slip"),
+            "name": _("Print Milestone"),
             "res_model": "project.milestone.delivery.wizard",
             "view_mode": "form",
             "target": "new",

@@ -5,7 +5,7 @@
         <field name="name">project.milestone.delivery.wizard.form</field>
         <field name="model">project.milestone.delivery.wizard</field>
         <field name="arch" type="xml">
-            <form string="Print Milestone Delivery Slip">
+            <form string="Print Milestone">
                 <p class="text-muted mb-2">
                     Edit the description(s) below for the printed report. Changes are temporary and will not modify the original milestone or sales order line.
                 </p>
@@ -23,7 +23,7 @@
                 </field>
                 <footer>
                     <button name="action_print_delivery_slip"
-                            string="Print Delivery Slip"
+                            string="Print Milestone"
                             type="object"
                             class="btn-primary"/>
                     <button string="Cancel" special="cancel" class="btn-secondary"/>
@@ -33,7 +33,7 @@
     </record>
 
     <record id="action_milestone_delivery_slip_wizard" model="ir.actions.act_window">
-        <field name="name">Print Milestone Delivery Slip</field>
+        <field name="name">Print Milestone</field>
         <field name="res_model">project.milestone.delivery.wizard</field>
         <field name="view_mode">form</field>
         <field name="target">new</field>
@@ -49,7 +49,7 @@
             <xpath expr="//sheet" position="before">
                 <header>
                     <button name="action_open_delivery_slip_wizard"
-                            string="Print Delivery Slip"
+                            string="Print Milestone"
                             type="object"
                             icon="fa-print"
                             class="btn-secondary"/>
