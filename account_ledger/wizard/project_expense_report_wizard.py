@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 import json
+from markupsafe import escape
 
 from odoo import api, fields, models, _
 from odoo.osv import expression
@@ -39,11 +40,8 @@ class ProjectExpenseReportWizard(models.TransientModel):
     _name = "project.expense.report.wizard"
     _description = "Project Expense Report Wizard"
 
-    def _default_date_start(self):
-        return fields.Date.context_today(self).replace(day=1)
-
-    date_start = fields.Date(string="Start Date", required=True, default=_default_date_start)
-    date_end = fields.Date(string="End Date", required=True, default=fields.Date.context_today)
+    date_start = fields.Date(string="Start Date", help="Optional. Leave empty to include all dates.")
+    date_end = fields.Date(string="End Date", help="Optional. Leave empty to include all dates.")
     company_id = fields.Many2one(
         "res.company",
         string="Company",
@@ -57,6 +55,15 @@ class ProjectExpenseReportWizard(models.TransientModel):
         "work_order_id",
         string="Work Orders",
         help="Select one or more Work Orders. Leave empty to include all.",
+    )
+    budget_domain = fields.Char(compute="_compute_budget_domain")
+    budget_ids = fields.Many2many(
+        "crossovered.budget",
+        "project_expense_wizard_budget_rel",
+        "wizard_id",
+        "budget_id",
+        string="Budgets",
+        help="Optional. Defaults to all budgets linked to the selected Work Orders.",
     )
     wo_cost_center_domain = fields.Char(compute="_compute_wo_cost_center_domain")
     wo_cost_center_ids = fields.Many2many(
@@ -132,6 +139,19 @@ class ProjectExpenseReportWizard(models.TransientModel):
     include_draft = fields.Boolean(string="Include Draft Entries", default=False)
 
     @api.depends("work_order_ids")
+    def _compute_budget_domain(self):
+        for rec in self:
+            if rec.work_order_ids:
+                bucket_ids = rec.work_order_ids.mapped("expense_bucket_id").ids
+                rec.budget_domain = json.dumps([
+                    "|",
+                    ("work_order_id", "in", rec.work_order_ids.ids),
+                    ("id", "in", bucket_ids),
+                ])
+            else:
+                rec.budget_domain = "[]"
+
+    @api.depends("work_order_ids")
     def _compute_wo_cost_center_domain(self):
         for rec in self:
             if rec.work_order_ids:
@@ -143,9 +163,18 @@ class ProjectExpenseReportWizard(models.TransientModel):
 
     @api.onchange("work_order_ids")
     def _onchange_work_order_ids(self):
+        if self.work_order_ids:
+            self.date_start = False
+            self.date_end = False
         if self.work_order_ids and self.wo_cost_center_ids:
             self.wo_cost_center_ids = self.wo_cost_center_ids.filtered(
                 lambda cc: cc.work_order_id.id in self.work_order_ids.ids
+            )
+        if self.work_order_ids and self.budget_ids:
+            allowed_bucket_ids = set(self.work_order_ids.mapped("expense_bucket_id").ids)
+            allowed_wo_ids = set(self.work_order_ids.ids)
+            self.budget_ids = self.budget_ids.filtered(
+                lambda b: b.id in allowed_bucket_ids or b.work_order_id.id in allowed_wo_ids
             )
 
     @api.onchange("expense_category")
@@ -261,28 +290,203 @@ class ProjectExpenseReportWizard(models.TransientModel):
 
         return True
 
-    def _build_move_line_domain(self, account_ids, opening=False):
-        """Build domain for querying account.move.line (opening or period)."""
+    def _build_move_line_domain(self, account_ids):
+        """Build domain for querying account.move.line with optional date bounds."""
         states = ("posted", "draft") if self.include_draft else ("posted",)
         domain = [
             ("company_id", "=", self.company_id.id),
             ("parent_state", "in", states),
             ("account_id", "in", account_ids),
         ]
-        if opening:
-            domain.append(("date", "<", self.date_start))
-        else:
-            domain.extend([
-                ("date", ">=", self.date_start),
-                ("date", "<=", self.date_end),
-            ])
+        if self.date_start:
+            domain.append(("date", ">=", self.date_start))
+        if self.date_end:
+            domain.append(("date", "<=", self.date_end))
         if self.partner_ids:
             domain.append(("partner_id", "in", self.partner_ids.ids))
         if self.product_categ_ids:
             domain.append(("product_id.categ_id", "in", self.product_categ_ids.ids))
         return domain
 
-    def _build_report_line_vals(self, line, source_type, project_id=False, pct=100.0, wo=None, wo_cc=None):
+    def _get_target_budgets(self):
+        """Return crossovered.budget records from explicit filter or linked to selected Work Orders."""
+        self.ensure_one()
+        if self.budget_ids:
+            return self.budget_ids
+        if not self.work_order_ids:
+            return self.env["crossovered.budget"]
+        bucket_ids = self.work_order_ids.mapped("expense_bucket_id").ids
+        return self.env["crossovered.budget"].sudo().search([
+            "|",
+            ("work_order_id", "in", self.work_order_ids.ids),
+            ("id", "in", bucket_ids),
+        ])
+
+    @api.model
+    def _resolve_cost_center_from_line(self, wo, line, budget_analytic=False):
+        """Resolve a pr.work.order.cost.center from a move line or budget analytic account."""
+        if "wo_cost_center_id" in line._fields and line.wo_cost_center_id:
+            return line.wo_cost_center_id
+        if not wo:
+            return False
+        if budget_analytic:
+            matched = wo.cost_center_ids.filtered(
+                lambda cc: cc.analytic_account_id and cc.analytic_account_id.id == budget_analytic.id
+            )[:1]
+            if matched:
+                return matched
+        if line.analytic_distribution:
+            wo_cc_by_analytic = {
+                cc.analytic_account_id.id: cc
+                for cc in wo.cost_center_ids
+                if cc.analytic_account_id
+            }
+            for key in line.analytic_distribution:
+                for raw_id in str(key).split(","):
+                    raw_id = raw_id.strip()
+                    if raw_id.isdigit() and int(raw_id) in wo_cc_by_analytic:
+                        return wo_cc_by_analytic[int(raw_id)]
+        return False
+
+    def _date_matches_range(self, target_date):
+        """Return True if target_date falls within optional date_start/date_end bounds."""
+        if not self.date_start and not self.date_end:
+            return True
+        if not target_date:
+            return False
+        d = fields.Date.to_date(target_date)
+        if self.date_start and d < self.date_start:
+            return False
+        if self.date_end and d > self.date_end:
+            return False
+        return True
+
+    def _collect_budget_move_line_map(self, target_budgets, account_ids):
+        """Return dict mapping move_line_id -> metadata for actual posted entries on target_budgets."""
+        meta_map = {}
+        if not target_budgets or not account_ids:
+            return meta_map
+
+        account_id_set = set(account_ids)
+        partner_id_set = set(self.partner_ids.ids) if self.partner_ids else None
+        categ_id_set = set(self.product_categ_ids.ids) if self.product_categ_ids else None
+        budget_ids = target_budgets.ids
+
+        # 1) Vendor Bills / Refunds linked via PO -> Purchase Requisition -> Budget
+        MoveLine = self.env["account.move.line"].sudo()
+        if "purchase_line_id" in MoveLine._fields:
+            bill_domain = [
+                ("company_id", "=", self.company_id.id),
+                ("parent_state", "=", "posted"),
+                ("account_id", "in", account_ids),
+                ("purchase_line_id.order_id.requisition_id.expense_bucket_id", "in", budget_ids),
+            ]
+            if self.date_start:
+                bill_domain.append(("date", ">=", self.date_start))
+            if self.date_end:
+                bill_domain.append(("date", "<=", self.date_end))
+            if partner_id_set:
+                bill_domain.append(("partner_id", "in", list(partner_id_set)))
+            if categ_id_set:
+                bill_domain.append(("product_id.categ_id", "in", list(categ_id_set)))
+
+            for line in MoveLine.search(bill_domain, order="date asc, id asc"):
+                budget = line.purchase_line_id.order_id.requisition_id.expense_bucket_id
+                wo = line.move_id.work_order_id or budget.work_order_id
+                wo_cc = self._resolve_cost_center_from_line(wo, line)
+                meta_map[line.id] = {
+                    "line": line,
+                    "budget": budget,
+                    "work_order": wo,
+                    "wo_cost_center": wo_cc,
+                    "source_type": None,
+                }
+
+        # 2) Posted Cash / Bank Payment Vouchers linked via Purchase Requisition or reference_number
+        budget_prs = self.env["purchase.requisition"].sudo().search([
+            ("expense_bucket_id", "in", budget_ids),
+        ])
+        pr_name_to_budget = {pr.name: pr.expense_bucket_id for pr in budget_prs if pr.name}
+        budget_pr_names = list(pr_name_to_budget.keys())
+
+        voucher_specs = [
+            ("pr.account.cash.payment", "cash_payment_id", "pr.account.cash.payment.line"),
+            ("pr.account.bank.payment", "bank_payment_id", "pr.account.bank.payment.line"),
+        ]
+        for voucher_model, parent_field, line_model in voucher_specs:
+            if voucher_model not in self.env or line_model not in self.env:
+                continue
+            Voucher = self.env[voucher_model].sudo()
+            VoucherLine = self.env[line_model].sudo()
+
+            if "journal_entry_id" not in Voucher._fields:
+                continue
+
+            vouchers = Voucher.browse()
+            if "purchase_requisition_id" in Voucher._fields:
+                vouchers |= Voucher.search([
+                    ("state", "=", "posted"),
+                    ("company_id", "=", self.company_id.id),
+                    ("purchase_requisition_id.expense_bucket_id", "in", budget_ids),
+                ])
+                if budget_pr_names and "reference_number" in VoucherLine._fields:
+                    matched_lines = VoucherLine.search([
+                        ("%s.state" % parent_field, "=", "posted"),
+                        ("%s.company_id" % parent_field, "=", self.company_id.id),
+                        ("%s.purchase_requisition_id" % parent_field, "=", False),
+                        ("reference_number", "in", budget_pr_names),
+                    ])
+                    vouchers |= matched_lines.mapped(parent_field)
+
+            for voucher in vouchers:
+                move = voucher.journal_entry_id
+                if not move or move.state != "posted":
+                    continue
+                voucher_date = getattr(voucher, "accounting_date", False) or move.date
+                if not self._date_matches_range(voucher_date):
+                    continue
+
+                budget = False
+                if "purchase_requisition_id" in voucher._fields and voucher.purchase_requisition_id:
+                    budget = voucher.purchase_requisition_id.expense_bucket_id
+                v_lines = VoucherLine.search([(parent_field, "=", voucher.id)])
+                if not budget and "reference_number" in VoucherLine._fields:
+                    for vl in v_lines:
+                        if vl.reference_number in pr_name_to_budget:
+                            budget = pr_name_to_budget[vl.reference_number]
+                            break
+                if not budget or budget.id not in budget_ids:
+                    continue
+
+                wo = move.work_order_id or budget.work_order_id
+                # Match voucher line budget_cost_center_id if present
+                fallback_analytic = False
+                if "budget_cost_center_id" in VoucherLine._fields:
+                    cc_analytics = v_lines.mapped("budget_cost_center_id")
+                    if len(cc_analytics) == 1:
+                        fallback_analytic = cc_analytics[0]
+
+                for aml in move.line_ids:
+                    if aml.id in meta_map:
+                        continue
+                    if aml.account_id.id not in account_id_set:
+                        continue
+                    if partner_id_set and (aml.partner_id.id or move.partner_id.id) not in partner_id_set:
+                        continue
+                    if categ_id_set and (not aml.product_id or aml.product_id.categ_id.id not in categ_id_set):
+                        continue
+                    wo_cc = self._resolve_cost_center_from_line(wo, aml, budget_analytic=fallback_analytic)
+                    meta_map[aml.id] = {
+                        "line": aml,
+                        "budget": budget,
+                        "work_order": wo,
+                        "wo_cost_center": wo_cc,
+                        "source_type": "payment",
+                    }
+
+        return meta_map
+
+    def _build_report_line_vals(self, line, source_type, project_id=False, pct=100.0, wo=None, wo_cc=None, budget=None):
         """Build a value dict for creating a project.expense.report.line."""
         account = line.account_id
         ratio = pct / 100.0
@@ -297,6 +501,12 @@ class ProjectExpenseReportWizard(models.TransientModel):
             analytic = self.env["account.analytic.account"].browse(project_id)
             project_label = analytic.display_name if analytic.exists() else ""
 
+        cost_center_label = (
+            (wo_cc.section_name if wo_cc else False)
+            or (self.env["account.analytic.account"].browse(project_id).display_name if project_id else False)
+            or _("Unassigned")
+        )
+
         return {
             "wizard_id": self.id,
             "move_line_id": line.id,
@@ -304,7 +514,9 @@ class ProjectExpenseReportWizard(models.TransientModel):
             "date": line.date,
             "project_id": project_id,
             "project_label": project_label,
+            "cost_center_label": cost_center_label,
             "work_order_id": wo.id if wo else False,
+            "budget_id": budget.id if budget else False,
             "wo_cost_center_id": wo_cc.id if wo_cc else False,
             "construction_project_id": wo.project_id.id if wo and wo.project_id else False,
             "account_id": account.id,
@@ -320,120 +532,142 @@ class ProjectExpenseReportWizard(models.TransientModel):
             "debit": debit,
             "credit": credit,
             "amount": debit - credit,
-            "balance": 0.0,
-            "is_opening": False,
             "currency_id": self.company_id.currency_id.id,
         }
 
-    def _collect_matching_entries(self, account_ids, target_project_ids, opening=False):
-        """Return matching line value dicts for either opening or period range."""
+    def _collect_matching_entries(self, account_ids, target_project_ids, target_budgets=None):
+        """Return matching expense line value dicts."""
+        if target_budgets is None:
+            target_budgets = self._get_target_budgets()
+
         move_lines = self.env["account.move.line"].search(
-            self._build_move_line_domain(account_ids, opening=opening),
+            self._build_move_line_domain(account_ids),
             order="date asc, id asc",
         )
-        has_wo_filter = bool(self.work_order_ids or self.wo_cost_center_ids)
+        budget_meta_map = (
+            self._collect_budget_move_line_map(target_budgets, account_ids)
+            if target_budgets
+            else {}
+        )
+        has_strict_filter = bool(self.work_order_ids or self.wo_cost_center_ids or self.budget_ids)
+        explicit_budget_filter = bool(self.budget_ids)
 
+        seen_move_line_ids = set()
         vals_list = []
+
         for line in move_lines:
-            source_type = self._classify_source_type(line.move_id)
+            budget_meta = budget_meta_map.get(line.id)
+            source_type = (
+                (budget_meta.get("source_type") if budget_meta else None)
+                or self._classify_source_type(line.move_id)
+            )
             if self.source_type != "all" and source_type != self.source_type:
                 continue
 
-            wo = line.move_id.work_order_id
-            if wo:
-                wo_cc = line.wo_cost_center_id
+            if budget_meta:
+                wo = budget_meta["work_order"]
+                wo_cc = budget_meta["wo_cost_center"]
+                budget = budget_meta["budget"]
+                if wo and not wo_cc and not line.analytic_distribution:
+                    continue
+                if wo and not self._matches_work_order_filters(wo, wo_cc, target_project_ids):
+                    continue
+                if not wo and self.wo_cost_center_ids:
+                    continue
+                seen_move_line_ids.add(line.id)
+                vals_list.append(
+                    self._build_report_line_vals(
+                        line, source_type, pct=100.0, wo=wo, wo_cc=wo_cc, budget=budget
+                    )
+                )
+            elif line.move_id.work_order_id and not explicit_budget_filter:
+                wo = line.move_id.work_order_id
+                wo_cc = self._resolve_cost_center_from_line(wo, line)
+                if not wo_cc and not line.analytic_distribution:
+                    continue
                 if not self._matches_work_order_filters(wo, wo_cc, target_project_ids):
                     continue
+                seen_move_line_ids.add(line.id)
                 vals_list.append(
                     self._build_report_line_vals(line, source_type, pct=100.0, wo=wo, wo_cc=wo_cc)
                 )
-            elif self.include_analytic_fallback and not has_wo_filter and target_project_ids:
+            elif self.include_analytic_fallback and not has_strict_filter and target_project_ids:
                 allocations = self._extract_project_allocations(line, target_project_ids)
+                if allocations:
+                    seen_move_line_ids.add(line.id)
                 for project_id, pct in allocations:
                     vals_list.append(
                         self._build_report_line_vals(line, source_type, project_id=project_id, pct=pct)
                     )
+
+        # Include any remaining budget voucher lines not returned by the primary AML date query
+        for line_id, budget_meta in budget_meta_map.items():
+            if line_id in seen_move_line_ids:
+                continue
+            line = budget_meta["line"]
+            source_type = budget_meta.get("source_type") or self._classify_source_type(line.move_id)
+            if self.source_type != "all" and source_type != self.source_type:
+                continue
+            wo = budget_meta["work_order"]
+            wo_cc = budget_meta["wo_cost_center"]
+            budget = budget_meta["budget"]
+            if wo and not wo_cc and not line.analytic_distribution:
+                continue
+            if wo and not self._matches_work_order_filters(wo, wo_cc, target_project_ids):
+                continue
+            if not wo and self.wo_cost_center_ids:
+                continue
+            seen_move_line_ids.add(line_id)
+            vals_list.append(
+                self._build_report_line_vals(
+                    line, source_type, pct=100.0, wo=wo, wo_cc=wo_cc, budget=budget
+                )
+            )
+
+        vals_list.sort(key=lambda v: (v["date"], v["move_line_id"] or 0))
         return vals_list
 
-    def _prepare_report_lines(self):
-        """Build opening balance and period lines with running balances per project group."""
+    def _prepare_report_lines(self, target_budgets=None):
+        """Build flat list of all matching expense lines."""
         self.ensure_one()
         target_project_ids = self._get_target_project_ids()
+        if target_budgets is None:
+            target_budgets = self._get_target_budgets()
         account_ids = self._get_expense_account_ids()
         if not account_ids:
-            return [], 0.0, 0.0
+            return []
 
-        opening_entries = self._collect_matching_entries(account_ids, target_project_ids, opening=True)
-        period_entries = self._collect_matching_entries(account_ids, target_project_ids, opening=False)
+        lines = self._collect_matching_entries(
+            account_ids, target_project_ids, target_budgets=target_budgets
+        )
+        lines.sort(key=lambda v: (v["cost_center_label"], v["date"], v["move_line_id"] or 0))
+        return lines
 
-        opening_by_group = defaultdict(float)
-        group_meta = {}
-        period_by_group = defaultdict(list)
-
-        for entry in opening_entries:
-            key = entry["project_label"]
-            opening_by_group[key] += entry["amount"]
-            group_meta.setdefault(key, {
-                "project_id": entry["project_id"],
-                "work_order_id": entry["work_order_id"],
-                "construction_project_id": entry["construction_project_id"],
-            })
-
-        for entry in period_entries:
-            key = entry["project_label"]
-            period_by_group[key].append(entry)
-            group_meta.setdefault(key, {
-                "project_id": entry["project_id"],
-                "work_order_id": entry["work_order_id"],
-                "construction_project_id": entry["construction_project_id"],
-            })
-
-        all_groups = sorted(set(opening_by_group.keys()) | set(period_by_group.keys()))
-        final_lines = []
-        total_opening = 0.0
-        total_period = 0.0
-
-        for key in all_groups:
-            opening_amt = opening_by_group.get(key, 0.0)
-            total_opening += opening_amt
-            meta = group_meta[key]
-
-            final_lines.append({
-                "wizard_id": self.id,
-                "date": self.date_start,
-                "project_id": meta["project_id"],
-                "project_label": key,
-                "work_order_id": meta["work_order_id"],
-                "construction_project_id": meta["construction_project_id"],
-                "name": _("Opening Balance"),
-                "debit": 0.0,
-                "credit": 0.0,
-                "amount": 0.0,
-                "balance": opening_amt,
-                "is_opening": True,
-                "currency_id": self.company_id.currency_id.id,
-            })
-
-            running = opening_amt
-            for entry in period_by_group.get(key, []):
-                running += entry["amount"]
-                total_period += entry["amount"]
-                entry["balance"] = running
-                final_lines.append(entry)
-
-        return final_lines, total_opening, total_period
-
-    def _build_header_filter_vals(self):
+    def _build_header_filter_vals(self, target_budgets=None):
         """Return human-readable summary strings for all applied wizard filters."""
         self.ensure_one()
-        date_range = "%s to %s" % (
-            format_date(self.env, self.date_start),
-            format_date(self.env, self.date_end),
-        )
+        if target_budgets is None:
+            target_budgets = self._get_target_budgets()
+        if self.date_start and self.date_end:
+            date_range = "%s to %s" % (
+                format_date(self.env, self.date_start),
+                format_date(self.env, self.date_end),
+            )
+        elif self.date_start:
+            date_range = _("From %s") % format_date(self.env, self.date_start)
+        elif self.date_end:
+            date_range = _("Up to %s") % format_date(self.env, self.date_end)
+        else:
+            date_range = _("All Dates")
         work_orders = (
             ", ".join(self.work_order_ids.mapped("display_name"))
             if self.work_order_ids
             else _("All Work Orders")
+        )
+        budgets = (
+            ", ".join(target_budgets.mapped("display_name"))
+            if target_budgets
+            else _("None")
         )
         wo_cost_centers = (
             ", ".join(self.wo_cost_center_ids.mapped("section_name"))
@@ -473,23 +707,63 @@ class ProjectExpenseReportWizard(models.TransientModel):
             "header_company": self.company_id.name,
             "header_date_range": date_range,
             "header_work_orders": work_orders,
+            "header_budgets": budgets,
             "header_wo_cost_centers": wo_cost_centers,
             "header_filters_summary": " | ".join(parts) if parts else _("All Expense Accounts & Sources"),
         }
 
+    def _compute_budget_summary_vals(self, target_budgets):
+        """Compute aggregate Planned / Spent / Expensed / Remaining from target budgets."""
+        if not target_budgets:
+            return {
+                "has_budget_summary": False,
+                "budget_planned_amount": 0.0,
+                "budget_spent_amount": 0.0,
+                "budget_expensed_amount": 0.0,
+                "budget_remaining_amount": 0.0,
+            }
+        planned = 0.0
+        spent = 0.0
+        expensed = 0.0
+        remaining = 0.0
+        for budget in target_budgets.sudo():
+            b_planned = (
+                sum(budget.crossovered_budget_line.mapped("planned_amount"))
+                or getattr(budget, "total_amount", 0.0)
+                or 0.0
+            )
+            b_spent = getattr(budget, "po_spent_amount", 0.0) or 0.0
+            b_expensed = getattr(budget, "expensed_amount", 0.0) or 0.0
+            b_remaining = (
+                budget.budget_remaining_amount
+                if "budget_remaining_amount" in budget._fields
+                else (b_planned - b_spent)
+            )
+            planned += b_planned
+            spent += b_spent
+            expensed += b_expensed
+            remaining += b_remaining
+        return {
+            "has_budget_summary": True,
+            "budget_planned_amount": planned,
+            "budget_spent_amount": spent,
+            "budget_expensed_amount": expensed,
+            "budget_remaining_amount": remaining,
+        }
+
     def action_view_report(self):
-        """Generate project expense result with opening balance and filter summary."""
+        """Generate project expense result with all matching entries, budget summary, and filter summary."""
         self.ensure_one()
-        line_vals_list, total_opening, total_period = self._prepare_report_lines()
-        header_vals = self._build_header_filter_vals()
+        target_budgets = self._get_target_budgets()
+        line_vals_list = self._prepare_report_lines(target_budgets=target_budgets)
+        header_vals = self._build_header_filter_vals(target_budgets=target_budgets)
+        budget_vals = self._compute_budget_summary_vals(target_budgets)
 
         result = self.env["project.expense.report.result"].create({
             "wizard_id": self.id,
             "currency_id": self.company_id.currency_id.id,
-            "opening_balance": total_opening,
-            "period_expense": total_period,
-            "closing_balance": total_opening + total_period,
             **header_vals,
+            **budget_vals,
         })
 
         if line_vals_list:
@@ -515,30 +789,192 @@ class ProjectExpenseReportResult(models.TransientModel):
     header_company = fields.Char(string="Company", readonly=True)
     header_date_range = fields.Char(string="Date Range", readonly=True)
     header_work_orders = fields.Char(string="Work Orders", readonly=True)
+    header_budgets = fields.Char(string="Budgets", readonly=True)
     header_wo_cost_centers = fields.Char(string="WO Cost Centers", readonly=True)
     header_filters_summary = fields.Char(string="Applied Filters", readonly=True)
 
     currency_id = fields.Many2one("res.currency", string="Currency", readonly=True)
-    opening_balance = fields.Monetary(string="Opening Balance", currency_field="currency_id", readonly=True)
-    period_expense = fields.Monetary(string="Period Net Expense", currency_field="currency_id", readonly=True)
-    closing_balance = fields.Monetary(string="Closing Balance", currency_field="currency_id", readonly=True)
+
+    has_budget_summary = fields.Boolean(string="Has Budget Summary", readonly=True)
+    budget_planned_amount = fields.Monetary(string="Budget Planned", currency_field="currency_id", readonly=True)
+    budget_spent_amount = fields.Monetary(string="Budget Spent (Committed)", currency_field="currency_id", readonly=True)
+    budget_expensed_amount = fields.Monetary(string="Budget Expensed (Actual)", currency_field="currency_id", readonly=True)
+    budget_remaining_amount = fields.Monetary(string="Budget Remaining", currency_field="currency_id", readonly=True)
 
     line_ids = fields.One2many("project.expense.report.line", "result_id", string="Expense Lines")
+    groups_expanded = fields.Boolean(string="Groups Expanded", default=True)
+    grouped_lines_html = fields.Html(
+        string="Grouped by Cost Center",
+        compute="_compute_grouped_lines_html",
+        sanitize=False,
+        readonly=True,
+    )
+
+    @api.depends(
+        "groups_expanded",
+        "line_ids",
+        "line_ids.cost_center_label",
+        "line_ids.date",
+        "line_ids.debit",
+        "line_ids.credit",
+        "line_ids.amount",
+    )
+    def _compute_grouped_lines_html(self):
+        source_labels = dict(SOURCE_TYPE_SELECTION)
+        for rec in self:
+            if not rec.line_ids:
+                rec.grouped_lines_html = "<p class='text-muted'>%s</p>" % escape(
+                    _("No matching expense entries found.")
+                )
+                continue
+
+            grouped = defaultdict(list)
+            for line in rec.line_ids:
+                key = line.cost_center_label or _("Unassigned")
+                grouped[key].append(line)
+
+            open_attr = " open='open'" if rec.groups_expanded else ""
+            blocks = []
+            grand_debit = 0.0
+            grand_credit = 0.0
+            grand_amount = 0.0
+
+            for cc_label in sorted(grouped.keys()):
+                cc_lines = sorted(grouped[cc_label], key=lambda l: (l.date or "", l.move_line_id.id or 0))
+                cc_debit = sum(l.debit or 0.0 for l in cc_lines)
+                cc_credit = sum(l.credit or 0.0 for l in cc_lines)
+                cc_amount = sum(l.amount or 0.0 for l in cc_lines)
+                grand_debit += cc_debit
+                grand_credit += cc_credit
+                grand_amount += cc_amount
+
+                count_text = _("%s entry") % len(cc_lines) if len(cc_lines) == 1 else _("%s entries") % len(cc_lines)
+                html_rows = []
+                for line in cc_lines:
+                    src_text = source_labels.get(line.source_type, line.source_type or "")
+                    acc_text = line.account_id.display_name if line.account_id else ""
+                    html_rows.append(
+                        "<tr>"
+                        f"<td>{escape(str(line.date or ''))}</td>"
+                        f"<td>{escape(line.project_label or '')}</td>"
+                        f"<td>{escape(line.budget_id.display_name if line.budget_id else '')}</td>"
+                        f"<td>{escape(src_text)}</td>"
+                        f"<td>{escape(line.move_id.display_name if line.move_id else '')}</td>"
+                        f"<td>{escape(line.partner_id.display_name if line.partner_id else '')}</td>"
+                        f"<td>{escape(acc_text)}</td>"
+                        f"<td>{escape(line.name or '')}</td>"
+                        f"<td class='text-end'>{line.debit:,.2f}</td>"
+                        f"<td class='text-end'>{line.credit:,.2f}</td>"
+                        f"<td class='text-end'>{line.amount:,.2f}</td>"
+                        "</tr>"
+                    )
+
+                html_rows.append(
+                    "<tr class='o_subtotal' style='background:#f8fafc;'>"
+                    f"<td colspan='8' class='text-end'><b>{escape(_('Subtotal - %s') % cc_label)}</b></td>"
+                    f"<td class='text-end'><b>{cc_debit:,.2f}</b></td>"
+                    f"<td class='text-end'><b>{cc_credit:,.2f}</b></td>"
+                    f"<td class='text-end'><b>{cc_amount:,.2f}</b></td>"
+                    "</tr>"
+                )
+
+                summary_html = (
+                    "<summary style='cursor:pointer; padding:10px 14px; background:#e9eef6; "
+                    "border-left:4px solid #173b76; display:flex; justify-content:space-between; "
+                    "align-items:center; user-select:none;'>"
+                    f"<span><b>{escape(cc_label)}</b> "
+                    f"<span class='text-muted ms-2'>({escape(count_text)})</span></span>"
+                    "<span style='display:flex; gap:18px; font-variant-numeric:tabular-nums;'>"
+                    f"<span class='text-muted'>{escape(_('Debit'))}: {cc_debit:,.2f}</span>"
+                    f"<span class='text-muted'>{escape(_('Credit'))}: {cc_credit:,.2f}</span>"
+                    f"<b>{escape(_('Subtotal'))}: {cc_amount:,.2f}</b>"
+                    "</span>"
+                    "</summary>"
+                )
+
+                table_html = (
+                    "<div class='table-responsive' style='padding:0;'>"
+                    "<table class='table table-sm table-hover o_list_table mb-0'>"
+                    "<thead><tr>"
+                    f"<th>{escape(_('Date'))}</th>"
+                    f"<th>{escape(_('Work Order / Project'))}</th>"
+                    f"<th>{escape(_('Budget'))}</th>"
+                    f"<th>{escape(_('Source'))}</th>"
+                    f"<th>{escape(_('Entry'))}</th>"
+                    f"<th>{escape(_('Partner'))}</th>"
+                    f"<th>{escape(_('Account'))}</th>"
+                    f"<th>{escape(_('Description'))}</th>"
+                    f"<th class='text-end'>{escape(_('Debit'))}</th>"
+                    f"<th class='text-end'>{escape(_('Credit'))}</th>"
+                    f"<th class='text-end'>{escape(_('Amount'))}</th>"
+                    "</tr></thead>"
+                    f"<tbody>{''.join(html_rows)}</tbody>"
+                    "</table></div>"
+                )
+
+                blocks.append(
+                    f"<details{open_attr} style='margin-bottom:10px; border:1px solid #d1d5db; "
+                    "border-radius:6px; overflow:hidden;'>"
+                    f"{summary_html}{table_html}"
+                    "</details>"
+                )
+
+            grand_total_html = (
+                "<div style='padding:10px 14px; background:#dbeafe; border-left:4px solid #1d4ed8; "
+                "border-radius:6px; display:flex; justify-content:space-between; align-items:center;'>"
+                f"<b>{escape(_('Grand Total'))}</b>"
+                "<span style='display:flex; gap:18px; font-variant-numeric:tabular-nums;'>"
+                f"<span><b>{escape(_('Debit'))}: {grand_debit:,.2f}</b></span>"
+                f"<span><b>{escape(_('Credit'))}: {grand_credit:,.2f}</b></span>"
+                f"<span><b>{escape(_('Total Expense'))}: {grand_amount:,.2f}</b></span>"
+                "</span>"
+                "</div>"
+            )
+
+            rec.grouped_lines_html = "".join(blocks) + grand_total_html
+
+    def action_toggle_cost_center_groups(self):
+        """Toggle all Cost Center sections between expanded and collapsed."""
+        self.ensure_one()
+        self.sudo().write({"groups_expanded": not self.groups_expanded})
+        return {
+            "type": "ir.actions.act_window",
+            "name": _("Project Expense Report"),
+            "res_model": "project.expense.report.result",
+            "res_id": self.id,
+            "view_mode": "form",
+            "target": "current",
+        }
 
     def name_get(self):
         return [(rec.id, _("Project Expense Report (%s)") % (rec.header_date_range or "")) for rec in self]
 
+    def action_open_grouped_list(self):
+        """Open interactive list view grouped by Cost Center."""
+        self.ensure_one()
+        return {
+            "type": "ir.actions.act_window",
+            "name": _("Project Expenses by Cost Center"),
+            "res_model": "project.expense.report.line",
+            "view_mode": "tree,pivot,graph",
+            "domain": [("result_id", "=", self.id)],
+            "context": {
+                "search_default_group_cost_center_label": 1,
+            },
+            "target": "current",
+        }
+
     def action_open_pivot_analysis(self):
-        """Open interactive List/Pivot/Graph analysis for period lines."""
+        """Open interactive List/Pivot/Graph analysis for expense lines."""
         self.ensure_one()
         return {
             "type": "ir.actions.act_window",
             "name": _("Project Expense Analysis"),
             "res_model": "project.expense.report.line",
             "view_mode": "pivot,graph,tree",
-            "domain": [("result_id", "=", self.id), ("is_opening", "=", False)],
+            "domain": [("result_id", "=", self.id)],
             "context": {
-                "search_default_group_project_label": 1 if self.wizard_id.group_by_project else 0,
+                "search_default_group_cost_center_label": 1,
             },
             "target": "current",
         }
@@ -579,7 +1015,9 @@ class ProjectExpenseReportLine(models.TransientModel):
     date = fields.Date(string="Date", readonly=True)
     project_id = fields.Many2one("account.analytic.account", string="Analytic Project", readonly=True)
     project_label = fields.Char(string="Work Order / Project", readonly=True)
+    cost_center_label = fields.Char(string="Cost Center", readonly=True)
     work_order_id = fields.Many2one("pr.work.order", string="Work Order", readonly=True)
+    budget_id = fields.Many2one("crossovered.budget", string="Budget", readonly=True)
     wo_cost_center_id = fields.Many2one("pr.work.order.cost.center", string="WO Cost Center", readonly=True)
     construction_project_id = fields.Many2one("project.project", string="Construction Project", readonly=True)
     account_id = fields.Many2one("account.account", string="Account", readonly=True)
@@ -607,9 +1045,7 @@ class ProjectExpenseReportLine(models.TransientModel):
     currency_id = fields.Many2one("res.currency", string="Currency", readonly=True)
     debit = fields.Monetary(string="Debit", currency_field="currency_id", readonly=True)
     credit = fields.Monetary(string="Credit", currency_field="currency_id", readonly=True)
-    amount = fields.Monetary(string="Net Expense", currency_field="currency_id", readonly=True)
-    balance = fields.Monetary(string="Running Balance", currency_field="currency_id", readonly=True)
-    is_opening = fields.Boolean(string="Is Opening Balance", default=False, readonly=True)
+    amount = fields.Monetary(string="Amount", currency_field="currency_id", readonly=True)
 
     def action_open_source_move(self):
         """Open the underlying Vendor Bill, Payment, or Journal Entry."""
@@ -635,6 +1071,20 @@ class ProjectExpenseReportLine(models.TransientModel):
             "name": self.work_order_id.display_name,
             "res_model": "pr.work.order",
             "res_id": self.work_order_id.id,
+            "view_mode": "form",
+            "target": "current",
+        }
+
+    def action_open_budget(self):
+        """Open the linked Budget."""
+        self.ensure_one()
+        if not self.budget_id:
+            return False
+        return {
+            "type": "ir.actions.act_window",
+            "name": self.budget_id.display_name,
+            "res_model": "crossovered.budget",
+            "res_id": self.budget_id.id,
             "view_mode": "form",
             "target": "current",
         }

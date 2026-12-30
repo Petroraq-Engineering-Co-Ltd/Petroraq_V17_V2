@@ -7,6 +7,23 @@
         <field name="arch" type="xml">
             <form string="Project Expense Report" create="false" edit="false" delete="false">
                 <header>
+                    <button name="action_toggle_cost_center_groups"
+                            type="object"
+                            string="Collapse All"
+                            icon="fa-compress"
+                            class="btn-secondary"
+                            invisible="not groups_expanded"/>
+                    <button name="action_toggle_cost_center_groups"
+                            type="object"
+                            string="Expand All"
+                            icon="fa-expand"
+                            class="btn-secondary"
+                            invisible="groups_expanded"/>
+                    <button name="action_open_grouped_list"
+                            type="object"
+                            string="Grouped List by Cost Center"
+                            icon="fa-list-ul"
+                            class="btn-secondary"/>
                     <button name="action_open_pivot_analysis"
                             type="object"
                             string="Pivot &amp; Graph Analysis"
@@ -21,6 +38,8 @@
 
                 <sheet>
                     <field name="currency_id" invisible="1"/>
+                    <field name="has_budget_summary" invisible="1"/>
+                    <field name="groups_expanded" invisible="1"/>
                     <div style="display: grid;
                         grid-template-columns: repeat(2, 1fr);
                         grid-row-gap: 10px;
@@ -43,6 +62,10 @@
                             <field name="header_work_orders" readonly="1"/>
                         </div>
                         <div>
+                            <span style="color:#173b76; font-weight:600;">Budgets: </span>
+                            <field name="header_budgets" readonly="1"/>
+                        </div>
+                        <div>
                             <span style="color:#173b76; font-weight:600;">WO Cost Centers: </span>
                             <field name="header_wo_cost_centers" readonly="1"/>
                         </div>
@@ -52,69 +75,84 @@
                         </div>
                     </div>
 
-                    <div style="display: grid;
-                        grid-template-columns: repeat(3, 1fr);
+                    <div invisible="not has_budget_summary"
+                         style="display: grid;
+                        grid-template-columns: repeat(4, 1fr);
                         grid-column-gap: 16px;
                         margin-bottom: 15px;">
-                        <div style="background: #eef2ff; padding: 12px 15px; border-radius: 6px; border-left: 4px solid #4f46e5;">
-                            <div style="color:#4338ca; font-size:12px; font-weight:600;">Opening Balance</div>
+                        <div style="background: #f8fafc; padding: 12px 15px; border-radius: 6px; border-left: 4px solid #0f766e;">
+                            <div style="color:#0f766e; font-size:12px; font-weight:600;">Budget Planned</div>
                             <div style="font-size:18px; font-weight:700;">
-                                <field name="opening_balance" readonly="1"/>
+                                <field name="budget_planned_amount" readonly="1"/>
                             </div>
                         </div>
-                        <div style="background: #f0fdf4; padding: 12px 15px; border-radius: 6px; border-left: 4px solid #16a34a;">
-                            <div style="color:#15803d; font-size:12px; font-weight:600;">Period Net Expense</div>
+                        <div style="background: #fefce8; padding: 12px 15px; border-radius: 6px; border-left: 4px solid #ca8a04;">
+                            <div style="color:#a16207; font-size:12px; font-weight:600;">Budget Spent (Committed)</div>
                             <div style="font-size:18px; font-weight:700;">
-                                <field name="period_expense" readonly="1"/>
+                                <field name="budget_spent_amount" readonly="1"/>
                             </div>
                         </div>
-                        <div style="background: #fff7ed; padding: 12px 15px; border-radius: 6px; border-left: 4px solid #ea580c;">
-                            <div style="color:#c2410c; font-size:12px; font-weight:600;">Closing Balance</div>
+                        <div style="background: #eff6ff; padding: 12px 15px; border-radius: 6px; border-left: 4px solid #2563eb;">
+                            <div style="color:#1d4ed8; font-size:12px; font-weight:600;">Budget Expensed (Actual)</div>
                             <div style="font-size:18px; font-weight:700;">
-                                <field name="closing_balance" readonly="1"/>
+                                <field name="budget_expensed_amount" readonly="1"/>
+                            </div>
+                        </div>
+                        <div style="background: #fdf2f8; padding: 12px 15px; border-radius: 6px; border-left: 4px solid #be185d;">
+                            <div style="color:#9d174d; font-size:12px; font-weight:600;">Budget Remaining</div>
+                            <div style="font-size:18px; font-weight:700;">
+                                <field name="budget_remaining_amount" readonly="1"/>
                             </div>
                         </div>
                     </div>
 
-                    <separator string="Project Expense Lines"/>
-
-                    <div class="oe_full">
-                        <field name="line_ids" nolabel="1">
-                            <tree create="false" edit="false" delete="false" limit="150"
-                                  decoration-info="is_opening" decoration-bf="is_opening">
-                                <field name="date"/>
-                                <field name="project_label"/>
-                                <field name="wo_cost_center_id" optional="show"/>
-                                <field name="source_type" optional="show"/>
-                                <field name="move_id"/>
-                                <field name="ref" optional="hide"/>
-                                <field name="partner_id" optional="show"/>
-                                <field name="expense_category" optional="hide"/>
-                                <field name="account_id"/>
-                                <field name="name"/>
-                                <field name="analytic_percentage" optional="hide"/>
-                                <field name="debit" sum="Total Debit" optional="show"/>
-                                <field name="credit" sum="Total Credit" optional="show"/>
-                                <field name="amount" sum="Period Net Expense"/>
-                                <field name="balance"/>
-                                <field name="is_opening" column_invisible="True"/>
-                                <field name="work_order_id" column_invisible="True"/>
-                                <field name="currency_id" column_invisible="True"/>
-                                <button name="action_open_work_order"
-                                        type="object"
-                                        string="Open WO"
-                                        icon="fa-briefcase"
-                                        class="btn-link"
-                                        invisible="is_opening or not work_order_id"/>
-                                <button name="action_open_source_move"
-                                        type="object"
-                                        string="Open Entry"
-                                        icon="fa-external-link"
-                                        class="btn-link"
-                                        invisible="is_opening or not move_id"/>
-                            </tree>
-                        </field>
-                    </div>
+                    <notebook>
+                        <page string="Grouped by Cost Center" name="page_grouped_cost_center">
+                            <field name="grouped_lines_html" widget="html" readonly="1" nolabel="1"/>
+                        </page>
+                        <page string="All Lines (Interactive)" name="page_all_lines">
+                            <field name="line_ids" nolabel="1">
+                                <tree create="false" edit="false" delete="false" limit="150">
+                                    <field name="date"/>
+                                    <field name="cost_center_label" optional="show"/>
+                                    <field name="project_label"/>
+                                    <field name="budget_id" optional="show"/>
+                                    <field name="wo_cost_center_id" optional="hide"/>
+                                    <field name="source_type" optional="show"/>
+                                    <field name="move_id"/>
+                                    <field name="ref" optional="hide"/>
+                                    <field name="partner_id" optional="show"/>
+                                    <field name="expense_category" optional="hide"/>
+                                    <field name="account_id"/>
+                                    <field name="name"/>
+                                    <field name="analytic_percentage" optional="hide"/>
+                                    <field name="debit" sum="Total Debit" optional="show"/>
+                                    <field name="credit" sum="Total Credit" optional="show"/>
+                                    <field name="amount" sum="Total Expense"/>
+                                    <field name="work_order_id" column_invisible="True"/>
+                                    <field name="currency_id" column_invisible="True"/>
+                                    <button name="action_open_work_order"
+                                            type="object"
+                                            string="Open WO"
+                                            icon="fa-briefcase"
+                                            class="btn-link"
+                                            invisible="not work_order_id"/>
+                                    <button name="action_open_budget"
+                                            type="object"
+                                            string="Open Budget"
+                                            icon="fa-pie-chart"
+                                            class="btn-link"
+                                            invisible="not budget_id"/>
+                                    <button name="action_open_source_move"
+                                            type="object"
+                                            string="Open Entry"
+                                            icon="fa-external-link"
+                                            class="btn-link"
+                                            invisible="not move_id"/>
+                                </tree>
+                            </field>
+                        </page>
+                    </notebook>
                 </sheet>
             </form>
         </field>
@@ -124,11 +162,12 @@
         <field name="name">project.expense.report.line.tree</field>
         <field name="model">project.expense.report.line</field>
         <field name="arch" type="xml">
-            <tree string="Project Expenses" create="false" edit="false" delete="false"
-                  decoration-info="is_opening" decoration-bf="is_opening">
+            <tree string="Project Expenses" create="false" edit="false" delete="false">
                 <field name="date"/>
+                <field name="cost_center_label" optional="show"/>
                 <field name="project_label"/>
                 <field name="work_order_id" optional="hide"/>
+                <field name="budget_id" optional="show"/>
                 <field name="wo_cost_center_id" optional="show"/>
                 <field name="construction_project_id" optional="hide"/>
                 <field name="source_type"/>
@@ -144,22 +183,26 @@
                 <field name="analytic_percentage" optional="show"/>
                 <field name="debit" sum="Total Debit" optional="show"/>
                 <field name="credit" sum="Total Credit" optional="show"/>
-                <field name="amount" sum="Total Net Expense"/>
-                <field name="balance"/>
-                <field name="is_opening" column_invisible="True"/>
+                <field name="amount" sum="Total Expense"/>
                 <field name="currency_id" column_invisible="True"/>
                 <button name="action_open_work_order"
                         type="object"
                         string="Open WO"
                         icon="fa-briefcase"
                         class="btn-link"
-                        invisible="is_opening or not work_order_id"/>
+                        invisible="not work_order_id"/>
+                <button name="action_open_budget"
+                        type="object"
+                        string="Open Budget"
+                        icon="fa-pie-chart"
+                        class="btn-link"
+                        invisible="not budget_id"/>
                 <button name="action_open_source_move"
                         type="object"
                         string="Open Entry"
                         icon="fa-external-link"
                         class="btn-link"
-                        invisible="is_opening or not move_id"/>
+                        invisible="not move_id"/>
             </tree>
         </field>
     </record>
@@ -197,7 +240,9 @@
         <field name="arch" type="xml">
             <search string="Search Project Expenses">
                 <field name="project_label"/>
+                <field name="cost_center_label"/>
                 <field name="work_order_id"/>
+                <field name="budget_id"/>
                 <field name="wo_cost_center_id"/>
                 <field name="construction_project_id"/>
                 <field name="project_id"/>
@@ -208,9 +253,6 @@
                 <field name="name"/>
                 <field name="ref"/>
 
-                <filter string="Exclude Opening Lines" name="filter_exclude_opening"
-                        domain="[('is_opening', '=', False)]"/>
-                <separator/>
                 <filter string="Vendor Bills" name="filter_vendor_bill"
                         domain="[('source_type', '=', 'vendor_bill')]"/>
                 <filter string="Bank / Cash Payments" name="filter_payment"
@@ -228,10 +270,14 @@
                         domain="[('expense_category', '=', 'operating_expenses')]"/>
 
                 <group expand="0" string="Group By">
+                    <filter string="Cost Center" name="group_cost_center_label"
+                            context="{'group_by': 'cost_center_label'}"/>
                     <filter string="Work Order / Project" name="group_project_label"
                             context="{'group_by': 'project_label'}"/>
                     <filter string="Work Order" name="group_work_order"
                             context="{'group_by': 'work_order_id'}"/>
+                    <filter string="Budget" name="group_budget"
+                            context="{'group_by': 'budget_id'}"/>
                     <filter string="WO Cost Center" name="group_wo_cost_center"
                             context="{'group_by': 'wo_cost_center_id'}"/>
                     <filter string="Construction Project" name="group_construction_project"

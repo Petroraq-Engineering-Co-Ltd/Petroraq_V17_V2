@@ -8,23 +8,30 @@
             <form string="Project Expense Report">
                 <group>
                     <group string="Period &amp; Work Orders / Projects">
-                        <field name="date_start"/>
-                        <field name="date_end"/>
+                        <field name="date_start" placeholder="All dates..."/>
+                        <field name="date_end" placeholder="All dates..."/>
                         <field name="company_id" options="{'no_create': True, 'no_open': True}"/>
+                        <field name="budget_domain" invisible="1"/>
                         <field name="wo_cost_center_domain" invisible="1"/>
                         <field name="work_order_ids"
                                widget="many2many_tags"
                                placeholder="All Work Orders..."
+                               options="{'no_create': True, 'no_create_edit': True}"/>
+                        <field name="budget_ids"
+                               widget="many2many_tags"
+                               domain="budget_domain"
+                               placeholder="All linked Work Order Budgets..."
                                options="{'no_create': True, 'no_create_edit': True}"/>
                         <field name="wo_cost_center_ids"
                                widget="many2many_tags"
                                domain="wo_cost_center_domain"
                                placeholder="All WO Cost Centers..."
                                options="{'no_create': True, 'no_create_edit': True}"/>
-                        <field name="include_analytic_fallback"/>
+                        <field name="include_analytic_fallback"
+                               invisible="work_order_ids or budget_ids or wo_cost_center_ids"/>
                         <field name="project_ids"
                                widget="many2many_tags"
-                               invisible="not include_analytic_fallback"
+                               invisible="not include_analytic_fallback or work_order_ids or budget_ids or wo_cost_center_ids"
                                placeholder="Optional Analytic Project filter..."
                                options="{'no_create': True, 'no_create_edit': True}"/>
                         <field name="group_by_project"/>
