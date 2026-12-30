@@ -398,9 +398,40 @@ class TestProjectExpenseReport(TransactionCase):
         self.assertFalse(result.groups_expanded)
         self.assertNotIn("<details open='open'", result.grouped_lines_html)
         self.assertIn("<details", result.grouped_lines_html)
+
+        # Verify optional column visibility toggles on By Section
+        self.assertIn("<th>Partner</th>", result.grouped_lines_html)
+        self.assertIn("<th class='text-end'>Debit</th>", result.grouped_lines_html)
+        self.assertIn("<th class='text-end'>Credit</th>", result.grouped_lines_html)
+        result.write({
+            "show_col_partner": False,
+            "show_col_debit": False,
+            "show_col_credit": False,
+        })
+        self.assertNotIn("<th>Partner</th>", result.grouped_lines_html)
+        self.assertNotIn("<th class='text-end'>Debit</th>", result.grouped_lines_html)
+        self.assertNotIn("<th class='text-end'>Credit</th>", result.grouped_lines_html)
+        self.assertIn("<th>Date</th>", result.grouped_lines_html)
+        self.assertIn("<th class='text-end'>Amount</th>", result.grouped_lines_html)
+
         grouped_action = result.action_open_grouped_list()
         self.assertEqual(grouped_action["context"].get("search_default_group_cost_center_label"), 1)
         self.assertEqual(dec_line.action_open_budget()["res_id"], budget.id)
+
+        # Verify both Account Ledger-format Excel exports (All & By Section)
+        xlsx_all_action = result.action_export_xlsx_all()
+        self.assertEqual(xlsx_all_action["report_name"], "account_ledger.project_expense_all_xlsx")
+        xlsx_sec_action = result.action_export_xlsx_by_section()
+        self.assertEqual(xlsx_sec_action["report_name"], "account_ledger.project_expense_section_xlsx")
+
+        Report = self.env["ir.actions.report"]
+        all_bytes, all_fmt = Report._render_xlsx("account_ledger.project_expense_all_xlsx", [result.id], data={})
+        self.assertEqual(all_fmt, "xlsx")
+        self.assertTrue(all_bytes.startswith(b"PK"))
+
+        sec_bytes, sec_fmt = Report._render_xlsx("account_ledger.project_expense_section_xlsx", [result.id], data={})
+        self.assertEqual(sec_fmt, "xlsx")
+        self.assertTrue(sec_bytes.startswith(b"PK"))
 
         # Deduplication: set move.work_order_id on the same budget-linked bill
         budget_bill.write({"work_order_id": wo.id})

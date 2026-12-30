@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<odoo>
+
+    <record id="project_expense_all_xlsx_report" model="ir.actions.report">
+        <field name="name">Project Expense Excel (All)</field>
+        <field name="model">project.expense.report.result</field>
+        <field name="report_type">xlsx</field>
+        <field name="report_name">account_ledger.project_expense_all_xlsx</field>
+        <field name="report_file">account_ledger.project_expense_all_xlsx</field>
+    </record>
+
+    <record id="project_expense_section_xlsx_report" model="ir.actions.report">
+        <field name="name">Project Expense Excel (By Section)</field>
+        <field name="model">project.expense.report.result</field>
+        <field name="report_type">xlsx</field>
+        <field name="report_name">account_ledger.project_expense_section_xlsx</field>
+        <field name="report_file">account_ledger.project_expense_section_xlsx</field>
+    </record>
+
+</odoo>

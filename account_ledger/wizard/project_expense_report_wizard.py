@@ -803,8 +803,17 @@ class ProjectExpenseReportResult(models.TransientModel):
 
     line_ids = fields.One2many("project.expense.report.line", "result_id", string="Expense Lines")
     groups_expanded = fields.Boolean(string="Groups Expanded", default=True)
+    show_col_project = fields.Boolean(string="Work Order / Project", default=True)
+    show_col_budget = fields.Boolean(string="Budget", default=True)
+    show_col_source = fields.Boolean(string="Source", default=True)
+    show_col_entry = fields.Boolean(string="Entry", default=True)
+    show_col_partner = fields.Boolean(string="Partner", default=True)
+    show_col_account = fields.Boolean(string="Account", default=True)
+    show_col_description = fields.Boolean(string="Description", default=True)
+    show_col_debit = fields.Boolean(string="Debit", default=True)
+    show_col_credit = fields.Boolean(string="Credit", default=True)
     grouped_lines_html = fields.Html(
-        string="Grouped by Cost Center",
+        string="By Section",
         compute="_compute_grouped_lines_html",
         sanitize=False,
         readonly=True,
@@ -812,6 +821,15 @@ class ProjectExpenseReportResult(models.TransientModel):
 
     @api.depends(
         "groups_expanded",
+        "show_col_project",
+        "show_col_budget",
+        "show_col_source",
+        "show_col_entry",
+        "show_col_partner",
+        "show_col_account",
+        "show_col_description",
+        "show_col_debit",
+        "show_col_credit",
         "line_ids",
         "line_ids.cost_center_label",
         "line_ids.date",
@@ -833,6 +851,29 @@ class ProjectExpenseReportResult(models.TransientModel):
                 key = line.cost_center_label or _("Unassigned")
                 grouped[key].append(line)
 
+            # Determine active columns (Date and Amount are always visible)
+            text_cols = [
+                ("project", _("Work Order / Project"), rec.show_col_project),
+                ("budget", _("Budget"), rec.show_col_budget),
+                ("source", _("Source"), rec.show_col_source),
+                ("entry", _("Entry"), rec.show_col_entry),
+                ("partner", _("Partner"), rec.show_col_partner),
+                ("account", _("Account"), rec.show_col_account),
+                ("description", _("Description"), rec.show_col_description),
+            ]
+            active_text_cols = [(k, lbl) for k, lbl, show in text_cols if show]
+            label_colspan = 1 + len(active_text_cols)
+
+            header_cells = [f"<th>{escape(_('Date'))}</th>"]
+            for _key, lbl in active_text_cols:
+                header_cells.append(f"<th>{escape(lbl)}</th>")
+            if rec.show_col_debit:
+                header_cells.append(f"<th class='text-end'>{escape(_('Debit'))}</th>")
+            if rec.show_col_credit:
+                header_cells.append(f"<th class='text-end'>{escape(_('Credit'))}</th>")
+            header_cells.append(f"<th class='text-end'>{escape(_('Amount'))}</th>")
+            thead_html = f"<thead><tr>{''.join(header_cells)}</tr></thead>"
+
             open_attr = " open='open'" if rec.groups_expanded else ""
             blocks = []
             grand_debit = 0.0
@@ -851,32 +892,41 @@ class ProjectExpenseReportResult(models.TransientModel):
                 count_text = _("%s entry") % len(cc_lines) if len(cc_lines) == 1 else _("%s entries") % len(cc_lines)
                 html_rows = []
                 for line in cc_lines:
-                    src_text = source_labels.get(line.source_type, line.source_type or "")
-                    acc_text = line.account_id.display_name if line.account_id else ""
-                    html_rows.append(
-                        "<tr>"
-                        f"<td>{escape(str(line.date or ''))}</td>"
-                        f"<td>{escape(line.project_label or '')}</td>"
-                        f"<td>{escape(line.budget_id.display_name if line.budget_id else '')}</td>"
-                        f"<td>{escape(src_text)}</td>"
-                        f"<td>{escape(line.move_id.display_name if line.move_id else '')}</td>"
-                        f"<td>{escape(line.partner_id.display_name if line.partner_id else '')}</td>"
-                        f"<td>{escape(acc_text)}</td>"
-                        f"<td>{escape(line.name or '')}</td>"
-                        f"<td class='text-end'>{line.debit:,.2f}</td>"
-                        f"<td class='text-end'>{line.credit:,.2f}</td>"
-                        f"<td class='text-end'>{line.amount:,.2f}</td>"
-                        "</tr>"
-                    )
+                    col_vals = {
+                        "project": line.project_label or "",
+                        "budget": line.budget_id.display_name if line.budget_id else "",
+                        "source": source_labels.get(line.source_type, line.source_type or ""),
+                        "entry": line.move_id.display_name if line.move_id else "",
+                        "partner": line.partner_id.display_name if line.partner_id else "",
+                        "account": line.account_id.display_name if line.account_id else "",
+                        "description": line.name or "",
+                    }
+                    row_cells = [f"<td>{escape(str(line.date or ''))}</td>"]
+                    for key, _lbl in active_text_cols:
+                        row_cells.append(f"<td>{escape(col_vals[key])}</td>")
+                    if rec.show_col_debit:
+                        row_cells.append(f"<td class='text-end'>{line.debit:,.2f}</td>")
+                    if rec.show_col_credit:
+                        row_cells.append(f"<td class='text-end'>{line.credit:,.2f}</td>")
+                    row_cells.append(f"<td class='text-end'>{line.amount:,.2f}</td>")
+                    html_rows.append(f"<tr>{''.join(row_cells)}</tr>")
 
-                html_rows.append(
-                    "<tr class='o_subtotal' style='background:#f8fafc;'>"
-                    f"<td colspan='8' class='text-end'><b>{escape(_('Subtotal - %s') % cc_label)}</b></td>"
-                    f"<td class='text-end'><b>{cc_debit:,.2f}</b></td>"
-                    f"<td class='text-end'><b>{cc_credit:,.2f}</b></td>"
-                    f"<td class='text-end'><b>{cc_amount:,.2f}</b></td>"
-                    "</tr>"
-                )
+                sub_cells = [
+                    f"<td colspan='{label_colspan}' class='text-end'><b>{escape(_('Subtotal - %s') % cc_label)}</b></td>"
+                ]
+                if rec.show_col_debit:
+                    sub_cells.append(f"<td class='text-end'><b>{cc_debit:,.2f}</b></td>")
+                if rec.show_col_credit:
+                    sub_cells.append(f"<td class='text-end'><b>{cc_credit:,.2f}</b></td>")
+                sub_cells.append(f"<td class='text-end'><b>{cc_amount:,.2f}</b></td>")
+                html_rows.append(f"<tr class='o_subtotal' style='background:#f8fafc;'>{''.join(sub_cells)}</tr>")
+
+                summary_metrics = []
+                if rec.show_col_debit:
+                    summary_metrics.append(f"<span class='text-muted'>{escape(_('Debit'))}: {cc_debit:,.2f}</span>")
+                if rec.show_col_credit:
+                    summary_metrics.append(f"<span class='text-muted'>{escape(_('Credit'))}: {cc_credit:,.2f}</span>")
+                summary_metrics.append(f"<b>{escape(_('Subtotal'))}: {cc_amount:,.2f}</b>")
 
                 summary_html = (
                     "<summary style='cursor:pointer; padding:10px 14px; background:#e9eef6; "
@@ -884,30 +934,14 @@ class ProjectExpenseReportResult(models.TransientModel):
                     "align-items:center; user-select:none;'>"
                     f"<span><b>{escape(cc_label)}</b> "
                     f"<span class='text-muted ms-2'>({escape(count_text)})</span></span>"
-                    "<span style='display:flex; gap:18px; font-variant-numeric:tabular-nums;'>"
-                    f"<span class='text-muted'>{escape(_('Debit'))}: {cc_debit:,.2f}</span>"
-                    f"<span class='text-muted'>{escape(_('Credit'))}: {cc_credit:,.2f}</span>"
-                    f"<b>{escape(_('Subtotal'))}: {cc_amount:,.2f}</b>"
-                    "</span>"
+                    f"<span style='display:flex; gap:18px; font-variant-numeric:tabular-nums;'>{''.join(summary_metrics)}</span>"
                     "</summary>"
                 )
 
                 table_html = (
                     "<div class='table-responsive' style='padding:0;'>"
                     "<table class='table table-sm table-hover o_list_table mb-0'>"
-                    "<thead><tr>"
-                    f"<th>{escape(_('Date'))}</th>"
-                    f"<th>{escape(_('Work Order / Project'))}</th>"
-                    f"<th>{escape(_('Budget'))}</th>"
-                    f"<th>{escape(_('Source'))}</th>"
-                    f"<th>{escape(_('Entry'))}</th>"
-                    f"<th>{escape(_('Partner'))}</th>"
-                    f"<th>{escape(_('Account'))}</th>"
-                    f"<th>{escape(_('Description'))}</th>"
-                    f"<th class='text-end'>{escape(_('Debit'))}</th>"
-                    f"<th class='text-end'>{escape(_('Credit'))}</th>"
-                    f"<th class='text-end'>{escape(_('Amount'))}</th>"
-                    "</tr></thead>"
+                    f"{thead_html}"
                     f"<tbody>{''.join(html_rows)}</tbody>"
                     "</table></div>"
                 )
@@ -919,15 +953,18 @@ class ProjectExpenseReportResult(models.TransientModel):
                     "</details>"
                 )
 
+            grand_metrics = []
+            if rec.show_col_debit:
+                grand_metrics.append(f"<span><b>{escape(_('Debit'))}: {grand_debit:,.2f}</b></span>")
+            if rec.show_col_credit:
+                grand_metrics.append(f"<span><b>{escape(_('Credit'))}: {grand_credit:,.2f}</b></span>")
+            grand_metrics.append(f"<span><b>{escape(_('Total Expense'))}: {grand_amount:,.2f}</b></span>")
+
             grand_total_html = (
                 "<div style='padding:10px 14px; background:#dbeafe; border-left:4px solid #1d4ed8; "
                 "border-radius:6px; display:flex; justify-content:space-between; align-items:center;'>"
                 f"<b>{escape(_('Grand Total'))}</b>"
-                "<span style='display:flex; gap:18px; font-variant-numeric:tabular-nums;'>"
-                f"<span><b>{escape(_('Debit'))}: {grand_debit:,.2f}</b></span>"
-                f"<span><b>{escape(_('Credit'))}: {grand_credit:,.2f}</b></span>"
-                f"<span><b>{escape(_('Total Expense'))}: {grand_amount:,.2f}</b></span>"
-                "</span>"
+                f"<span style='display:flex; gap:18px; font-variant-numeric:tabular-nums;'>{''.join(grand_metrics)}</span>"
                 "</div>"
             )
 
@@ -948,6 +985,16 @@ class ProjectExpenseReportResult(models.TransientModel):
 
     def name_get(self):
         return [(rec.id, _("Project Expense Report (%s)") % (rec.header_date_range or "")) for rec in self]
+
+    def action_export_xlsx_all(self):
+        """Export all matching Project Expense transactions to Excel (Account Ledger format)."""
+        self.ensure_one()
+        return self.env.ref("account_ledger.project_expense_all_xlsx_report").report_action(self)
+
+    def action_export_xlsx_by_section(self):
+        """Export Project Expense transactions grouped by Section to Excel (Account Ledger format)."""
+        self.ensure_one()
+        return self.env.ref("account_ledger.project_expense_section_xlsx_report").report_action(self)
 
     def action_open_grouped_list(self):
         """Open interactive list view grouped by Cost Center."""

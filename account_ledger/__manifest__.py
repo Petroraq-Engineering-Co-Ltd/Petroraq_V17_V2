@@ -34,6 +34,7 @@
         'report/account_ledger_xlsx_report.xml',
         'report/account_ledger_multi_xlsx_report.xml',
         'report/vat_ledger_xlsx_report.xml',
+        'report/project_expense_xlsx_report.xml',
         'views/bank_payment.xml',
         'views/bank_receipt.xml',
         'views/cash_payment.xml',
