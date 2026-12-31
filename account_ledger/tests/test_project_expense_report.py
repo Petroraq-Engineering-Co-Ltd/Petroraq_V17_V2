@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 
 from datetime import date
+import io
+import xml.etree.ElementTree as ET
+import zipfile
 from odoo.tests.common import TransactionCase, tagged
 
 
@@ -418,9 +421,18 @@ class TestProjectExpenseReport(TransactionCase):
         self.assertEqual(grouped_action["context"].get("search_default_group_cost_center_label"), 1)
         self.assertEqual(dec_line.action_open_budget()["res_id"], budget.id)
 
-        # Verify both Account Ledger-format Excel exports (All & By Section)
-        xlsx_all_action = result.action_export_xlsx_all()
+        # Verify both Account Ledger-format Excel exports (All popup + confirm & By Section)
+        result.write({"consolidate_xlsx_lines": True})
+        popup_action = result.action_export_xlsx_all()
+        self.assertEqual(popup_action["type"], "ir.actions.act_window")
+        self.assertEqual(popup_action["target"], "new")
+        self.assertEqual(popup_action["res_model"], "project.expense.report.result")
+        self.assertEqual(popup_action["res_id"], result.id)
+        self.assertFalse(result.consolidate_xlsx_lines)
+
+        xlsx_all_action = result.action_confirm_export_xlsx_all()
         self.assertEqual(xlsx_all_action["report_name"], "account_ledger.project_expense_all_xlsx")
+        self.assertTrue(xlsx_all_action.get("close_on_report_download"))
         xlsx_sec_action = result.action_export_xlsx_by_section()
         self.assertEqual(xlsx_sec_action["report_name"], "account_ledger.project_expense_section_xlsx")
 
@@ -471,3 +483,176 @@ class TestProjectExpenseReport(TransactionCase):
             budget_ids=[(6, 0, [budget.id])],
         )
         self.assertAlmostEqual(sum(lines_narrow.mapped("amount")), 800.0)
+
+    @staticmethod
+    def _parse_xlsx_sheet_rows(xlsx_bytes):
+        """Return list of 7-cell rows parsed from the first worksheet of xlsx_bytes."""
+        ns = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+        with zipfile.ZipFile(io.BytesIO(xlsx_bytes)) as zf:
+            shared = []
+            if "xl/sharedStrings.xml" in zf.namelist():
+                s_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+                for si in s_root.findall("s:si", ns):
+                    shared.append("".join(t.text or "" for t in si.findall(".//s:t", ns)))
+            sheet_root = ET.fromstring(zf.read("xl/worksheets/sheet1.xml"))
+            parsed_rows = []
+            for row_el in sheet_root.findall(".//s:sheetData/s:row", ns):
+                cells = [""] * 7
+                for cell_el in row_el.findall("s:c", ns):
+                    ref = cell_el.attrib.get("r", "")
+                    col_letters = "".join(ch for ch in ref if ch.isalpha())
+                    if not col_letters:
+                        continue
+                    col_idx = ord(col_letters[0]) - ord("A")
+                    if not (0 <= col_idx < 7):
+                        continue
+                    c_type = cell_el.attrib.get("t")
+                    val_el = cell_el.find("s:v", ns)
+                    if c_type == "s" and val_el is not None and val_el.text is not None:
+                        cells[col_idx] = shared[int(val_el.text)]
+                    elif c_type == "inlineStr":
+                        cells[col_idx] = "".join(
+                            t.text or "" for t in cell_el.findall(".//s:t", ns)
+                        )
+                    elif val_el is not None and val_el.text is not None:
+                        cells[col_idx] = float(val_el.text)
+                parsed_rows.append(cells)
+            return parsed_rows
+
+    def test_export_xlsx_all_consolidate_lines_by_document(self):
+        const_proj = self.env["project.project"].create({"name": "Consolidation Site"})
+        wo = self.env["pr.work.order"].create({"project_id": const_proj.id})
+        wo_cc = self.env["pr.work.order.cost.center"].create({
+            "work_order_id": wo.id,
+            "section_name": "Piping & Valves",
+        })
+        self.env["pr.work.order.boq"].create({
+            "work_order_id": wo.id,
+            "section_name": "Piping & Valves",
+            "name": "Piping BOQ",
+            "qty": 1.0,
+            "unit_cost": 10000.0,
+        })
+
+        multi_bill = self.env["account.move"].create({
+            "move_type": "in_invoice",
+            "partner_id": self.vendor.id,
+            "journal_id": self.purchase_journal.id,
+            "work_order_id": wo.id,
+            "ref": "PO-9901",
+            "invoice_date": date(2026, 12, 18),
+            "date": date(2026, 12, 18),
+            "invoice_line_ids": [
+                (0, 0, {
+                    "name": "Carbon Steel Pipes",
+                    "account_id": self.cogs_account.id,
+                    "wo_cost_center_id": wo_cc.id,
+                    "price_unit": 1000.0,
+                    "quantity": 1.0,
+                }),
+                (0, 0, {
+                    "name": "Gate Valves",
+                    "account_id": self.opex_account.id,
+                    "wo_cost_center_id": wo_cc.id,
+                    "price_unit": 450.0,
+                    "quantity": 1.0,
+                }),
+                (0, 0, {
+                    "name": "Carbon Steel Pipes",
+                    "account_id": self.cogs_account.id,
+                    "wo_cost_center_id": wo_cc.id,
+                    "price_unit": 250.0,
+                    "quantity": 1.0,
+                }),
+            ],
+        })
+        multi_bill.action_post()
+
+        credit_adj = self.env["account.move"].create({
+            "move_type": "entry",
+            "journal_id": self.misc_journal.id,
+            "work_order_id": wo.id,
+            "ref": "JE-ADJ-01",
+            "date": date(2026, 12, 19),
+            "line_ids": [
+                (0, 0, {
+                    "name": "Site Transport Charge",
+                    "account_id": self.cogs_account.id,
+                    "wo_cost_center_id": wo_cc.id,
+                    "debit": 300.0,
+                    "credit": 0.0,
+                }),
+                (0, 0, {
+                    "name": "Supplier Rebate Credit",
+                    "account_id": self.cogs_account.id,
+                    "wo_cost_center_id": wo_cc.id,
+                    "debit": 0.0,
+                    "credit": 50.0,
+                }),
+                (0, 0, {
+                    "name": "Payable Clearing",
+                    "account_id": self.payable_account.id,
+                    "partner_id": self.vendor.id,
+                    "debit": 0.0,
+                    "credit": 250.0,
+                }),
+            ],
+        })
+        credit_adj.action_post()
+
+        _, result, lines = self._run_wizard(
+            include_analytic_fallback=False,
+            work_order_ids=[(6, 0, [wo.id])],
+        )
+        self.assertEqual(len(lines), 5)
+
+        Report = self.env["ir.actions.report"]
+
+        # 1) Detailed export (default: consolidate_xlsx_lines = False)
+        self.assertFalse(result.consolidate_xlsx_lines)
+        detailed_bytes, _ = Report._render_xlsx(
+            "account_ledger.project_expense_all_xlsx", [result.id], data={}
+        )
+        detailed_rows = self._parse_xlsx_sheet_rows(detailed_bytes)
+        # Rows 0..2 = banner, row 3 = headers, rows 4..8 = 5 detailed lines, row 9 = Totals
+        self.assertEqual(detailed_rows[3][0], "Transaction Ref")
+        detailed_data = detailed_rows[4:-1]
+        detailed_totals = detailed_rows[-1]
+        self.assertEqual(len(detailed_data), 5)
+        self.assertEqual(detailed_totals[3], "Totals")
+        self.assertAlmostEqual(detailed_totals[4], 2000.0)
+        self.assertAlmostEqual(detailed_totals[5], 50.0)
+        self.assertAlmostEqual(detailed_totals[6], 1950.0)
+
+        # 2) Consolidated export (consolidate_xlsx_lines = True)
+        result.write({"consolidate_xlsx_lines": True})
+        merged_bytes, _ = Report._render_xlsx(
+            "account_ledger.project_expense_all_xlsx", [result.id], data={}
+        )
+        merged_rows = self._parse_xlsx_sheet_rows(merged_bytes)
+        merged_data = merged_rows[4:-1]
+        merged_totals = merged_rows[-1]
+        self.assertEqual(len(merged_data), 2)
+
+        bill_row, je_row = merged_data[0], merged_data[1]
+        self.assertEqual(bill_row[0], multi_bill.name)
+        self.assertEqual(bill_row[2], "PO-9901")
+        # Duplicate "Carbon Steel Pipes" deduplicated while preserving order
+        self.assertEqual(bill_row[3], "Carbon Steel Pipes; Gate Valves")
+        self.assertAlmostEqual(bill_row[4], 1700.0)
+        self.assertAlmostEqual(bill_row[5], 0.0)
+        self.assertAlmostEqual(bill_row[6], 1700.0)
+
+        self.assertEqual(je_row[0], credit_adj.name)
+        self.assertEqual(je_row[2], "JE-ADJ-01")
+        self.assertEqual(je_row[3], "Site Transport Charge; Supplier Rebate Credit")
+        # Debit and Credit summed separately on the same entry
+        self.assertAlmostEqual(je_row[4], 300.0)
+        self.assertAlmostEqual(je_row[5], 50.0)
+        self.assertAlmostEqual(je_row[6], 1950.0)
+
+        # Bottom Totals match Detailed export identically
+        self.assertEqual(merged_totals[3], "Totals")
+        self.assertAlmostEqual(merged_totals[4], detailed_totals[4])
+        self.assertAlmostEqual(merged_totals[5], detailed_totals[5])
+        self.assertAlmostEqual(merged_totals[6], detailed_totals[6])

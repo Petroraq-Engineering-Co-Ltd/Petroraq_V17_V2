@@ -802,6 +802,11 @@ class ProjectExpenseReportResult(models.TransientModel):
     budget_remaining_amount = fields.Monetary(string="Budget Remaining", currency_field="currency_id", readonly=True)
 
     line_ids = fields.One2many("project.expense.report.line", "result_id", string="Expense Lines")
+    consolidate_xlsx_lines = fields.Boolean(
+        string="Consolidate Lines by Document",
+        default=False,
+        help="Combine multiple lines from the same bill, order, or journal entry into one summed row.",
+    )
     groups_expanded = fields.Boolean(string="Groups Expanded", default=True)
     show_col_project = fields.Boolean(string="Work Order / Project", default=True)
     show_col_budget = fields.Boolean(string="Budget", default=True)
@@ -987,9 +992,29 @@ class ProjectExpenseReportResult(models.TransientModel):
         return [(rec.id, _("Project Expense Report (%s)") % (rec.header_date_range or "")) for rec in self]
 
     def action_export_xlsx_all(self):
+        """Open Export Excel (All) options dialog."""
+        self.ensure_one()
+        self.sudo().write({"consolidate_xlsx_lines": False})
+        popup_view = self.env.ref(
+            "account_ledger.project_expense_report_result_view_form_export_all"
+        )
+        return {
+            "type": "ir.actions.act_window",
+            "name": _("Export Excel (All)"),
+            "res_model": "project.expense.report.result",
+            "res_id": self.id,
+            "views": [(popup_view.id, "form")],
+            "view_id": popup_view.id,
+            "view_mode": "form",
+            "target": "new",
+        }
+
+    def action_confirm_export_xlsx_all(self):
         """Export all matching Project Expense transactions to Excel (Account Ledger format)."""
         self.ensure_one()
-        return self.env.ref("account_ledger.project_expense_all_xlsx_report").report_action(self)
+        action = self.env.ref("account_ledger.project_expense_all_xlsx_report").report_action(self)
+        action["close_on_report_download"] = True
+        return action
 
     def action_export_xlsx_by_section(self):
         """Export Project Expense transactions grouped by Section to Excel (Account Ledger format)."""

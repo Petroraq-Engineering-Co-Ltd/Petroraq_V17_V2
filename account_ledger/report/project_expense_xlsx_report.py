@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 
 from odoo import models, _
 
@@ -100,6 +100,84 @@ def _write_banner_and_headers(env, worksheet, result, formats):
     worksheet.set_column("E:G", 15)
 
 
+MAX_MERGED_DESCRIPTION_LEN = 240
+
+
+def _join_unique_texts(values, max_len=None):
+    """Join distinct non-empty text strings in order of appearance."""
+    seen = set()
+    ordered = []
+    for raw in values:
+        text = (raw or "").strip()
+        if text and text not in seen:
+            seen.add(text)
+            ordered.append(text)
+    joined = "; ".join(ordered)
+    if max_len and len(joined) > max_len:
+        return joined[: max_len - 3].rstrip("; ") + "..."
+    return joined
+
+
+def _build_all_xlsx_rows(env, lines, consolidate=False):
+    """Build row dicts for Excel (All), optionally consolidating lines by move_id."""
+    if not consolidate:
+        return [
+            {
+                "transaction_ref": line.move_id.name if line.move_id else "",
+                "date_str": format_report_date(env, line.date) if line.date else "",
+                "reference": line.ref or (line.move_id.ref if line.move_id else "") or "",
+                "description": line.name or "",
+                "debit": line.debit or 0.0,
+                "credit": line.credit or 0.0,
+            }
+            for line in lines
+        ]
+
+    grouped = OrderedDict()
+    for line in lines:
+        key = ("move", line.move_id.id) if line.move_id else ("line", line.id)
+        if key not in grouped:
+            grouped[key] = {
+                "first_line": line,
+                "references": [],
+                "descriptions": [],
+                "debit": 0.0,
+                "credit": 0.0,
+            }
+        entry = grouped[key]
+        entry["references"].append(
+            line.ref or (line.move_id.ref if line.move_id else "") or ""
+        )
+        entry["descriptions"].append(line.name or "")
+        entry["debit"] += line.debit or 0.0
+        entry["credit"] += line.credit or 0.0
+
+    rows = []
+    for entry in grouped.values():
+        first_line = entry["first_line"]
+        rows.append({
+            "transaction_ref": first_line.move_id.name if first_line.move_id else "",
+            "date_str": format_report_date(env, first_line.date) if first_line.date else "",
+            "reference": _join_unique_texts(entry["references"]),
+            "description": _join_unique_texts(
+                entry["descriptions"], max_len=MAX_MERGED_DESCRIPTION_LEN
+            ),
+            "debit": entry["debit"],
+            "credit": entry["credit"],
+        })
+    return rows
+
+
+def _write_row_dict(worksheet, row, row_vals, balance, formats):
+    worksheet.write(row, 0, row_vals["transaction_ref"], formats["text"])
+    worksheet.write(row, 1, row_vals["date_str"], formats["text"])
+    worksheet.write(row, 2, row_vals["reference"], formats["text"])
+    worksheet.write(row, 3, row_vals["description"], formats["text"])
+    worksheet.write_number(row, 4, row_vals["debit"], formats["money"])
+    worksheet.write_number(row, 5, row_vals["credit"], formats["money"])
+    worksheet.write_number(row, 6, balance, formats["money"])
+
+
 def _write_line_row(env, worksheet, row, line, balance, formats):
     transaction_ref = line.move_id.name if line.move_id else ""
     date_str = format_report_date(env, line.date) if line.date else ""
@@ -131,22 +209,32 @@ class ProjectExpenseAllXlsxReport(models.AbstractModel):
 
     def generate_xlsx_report(self, workbook, data, results):
         formats = _build_formats(workbook)
+        data_opts = data or {}
         for result in results:
             worksheet = workbook.add_worksheet("Project Expenses")
             _write_banner_and_headers(self.env, worksheet, result, formats)
+
+            consolidate = (
+                bool(data_opts["consolidate_lines"])
+                if "consolidate_lines" in data_opts
+                else bool(result.consolidate_xlsx_lines)
+            )
+            lines = result.line_ids.sorted(
+                key=lambda l: (l.date or "", l.move_line_id.id or 0, l.id or 0)
+            )
+            export_rows = _build_all_xlsx_rows(self.env, lines, consolidate=consolidate)
 
             row = 4
             running_balance = 0.0
             total_debit = 0.0
             total_credit = 0.0
-            lines = result.line_ids.sorted(key=lambda l: (l.date or "", l.move_line_id.id or 0))
-            for line in lines:
-                debit = line.debit or 0.0
-                credit = line.credit or 0.0
+            for row_vals in export_rows:
+                debit = row_vals["debit"]
+                credit = row_vals["credit"]
                 running_balance += debit - credit
                 total_debit += debit
                 total_credit += credit
-                _write_line_row(self.env, worksheet, row, line, running_balance, formats)
+                _write_row_dict(worksheet, row, row_vals, running_balance, formats)
                 row += 1
 
             _write_totals_row(
