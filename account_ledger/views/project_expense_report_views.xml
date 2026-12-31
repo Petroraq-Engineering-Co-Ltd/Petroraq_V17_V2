@@ -157,6 +157,31 @@
         </field>
     </record>
 
+    <record id="project_expense_report_result_view_form_export_all" model="ir.ui.view">
+        <field name="name">project.expense.report.result.form.export.all</field>
+        <field name="model">project.expense.report.result</field>
+        <field name="mode">primary</field>
+        <field name="priority">99</field>
+        <field name="arch" type="xml">
+            <form string="Export Excel (All)">
+                <group>
+                    <field name="consolidate_xlsx_lines" widget="boolean_toggle"/>
+                </group>
+                <div class="text-muted" style="margin-top: -6px; margin-bottom: 8px;">
+                    Combine multiple lines from the same bill, order, or journal entry into one summed row.
+                </div>
+                <footer>
+                    <button name="action_confirm_export_xlsx_all"
+                            type="object"
+                            string="Export Excel"
+                            icon="fa-file-excel-o"
+                            class="btn-primary"/>
+                    <button string="Cancel" special="cancel" class="btn-secondary"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+
     <record id="view_project_expense_report_line_tree" model="ir.ui.view">
         <field name="name">project.expense.report.line.tree</field>
         <field name="model">project.expense.report.line</field>
